@@ -52,6 +52,7 @@ import { BinaryOperator, DifferenceStreamWriter } from '../graph.js'
 import { StreamBuilder } from '../d2.js'
 import { MultiSet } from '../multiset.js'
 import { Index } from '../indexes.js'
+import { annotatePipelineOperator } from '../pipelineMetadata.js'
 import type { DifferenceStreamReader } from '../graph.js'
 import type { IStreamBuilder, KeyValue, PipedOperator } from '../types.js'
 
@@ -355,26 +356,29 @@ export function join<
   other: IStreamBuilder<KeyValue<K, V2>>,
   type: JoinType = `inner`,
 ): PipedOperator<T, KeyValue<K, [V1 | null, V2 | null]>> {
-  return (
-    stream: IStreamBuilder<T>,
-  ): IStreamBuilder<KeyValue<K, [V1 | null, V2 | null]>> => {
-    if (stream.graph !== other.graph) {
-      throw new Error(`Cannot join streams from different graphs`)
-    }
-    const output = new StreamBuilder<KeyValue<K, [V1 | null, V2 | null]>>(
-      stream.graph,
-      new DifferenceStreamWriter<KeyValue<K, [V1 | null, V2 | null]>>(),
-    )
-    const operator = new JoinOperator<K, V1, V2>(
-      stream.graph.getNextOperatorId(),
-      stream.connectReader() as DifferenceStreamReader<KeyValue<K, V1>>,
-      other.connectReader(),
-      output.writer,
-      type,
-    )
-    stream.graph.addOperator(operator)
-    return output
-  }
+  return annotatePipelineOperator(
+    (
+      stream: IStreamBuilder<T>,
+    ): IStreamBuilder<KeyValue<K, [V1 | null, V2 | null]>> => {
+      if (stream.graph !== other.graph) {
+        throw new Error(`Cannot join streams from different graphs`)
+      }
+      const output = new StreamBuilder<KeyValue<K, [V1 | null, V2 | null]>>(
+        stream.graph,
+        new DifferenceStreamWriter<KeyValue<K, [V1 | null, V2 | null]>>(),
+      )
+      const operator = new JoinOperator<K, V1, V2>(
+        stream.graph.getNextOperatorId(),
+        stream.connectReader() as DifferenceStreamReader<KeyValue<K, V1>>,
+        other.connectReader(),
+        output.writer,
+        type,
+      )
+      stream.graph.addOperator(operator)
+      return output
+    },
+    type === `inner` ? { kind: `innerJoin`, other } : undefined,
+  )
 }
 
 /**
