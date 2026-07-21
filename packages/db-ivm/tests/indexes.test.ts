@@ -27,6 +27,21 @@ describe(`Index`, () => {
       expect(result).toEqual([])
     })
 
+    test(`replaces only reference-identical unit single values`, () => {
+      const values = new Index<string, { id: number }>()
+      const oldValue = { id: 1 }
+      const newValue = { id: 2 }
+      values.addValue(`key`, [oldValue, 1])
+
+      expect(values.replaceSingleValue(`key`, { id: 1 }, newValue)).toBe(false)
+      expect(values.get(`key`)).toEqual([[oldValue, 1]])
+      expect(values.replaceSingleValue(`key`, oldValue, newValue)).toBe(true)
+      expect(values.get(`key`)).toEqual([[newValue, 1]])
+
+      values.addValue(`key`, [{ id: 3 }, 1])
+      expect(values.replaceSingleValue(`key`, newValue, oldValue)).toBe(false)
+    })
+
     test(`should handle zero multiplicities`, () => {
       index.addValue(`key1`, [10, 1])
       index.addValue(`key1`, [10, -1])

@@ -146,8 +146,30 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
     const results = new MultiSet<[K, [V1, V2]]>()
 
     for (const message of messagesA) {
-      for (const [[key, valueA], multiplicityA] of message.getInner()) {
+      const changes = message.getInner()
+      for (let index = 0; index < changes.length; index++) {
+        const [[key, valueA], multiplicityA] = changes[index]!
         if (multiplicityA === 0) continue
+
+        const next = changes[index + 1]
+        if (multiplicityA === -1 && next?.[1] === 1 && next[0][0] === key) {
+          const newValueA = next[0][1]
+          const singleB = this.#indexB.getSingleValue(key)
+          if (singleB !== null) {
+            if (singleB !== undefined) {
+              const [valueB, multiplicityB] = singleB
+              results.add([key, [valueA, valueB]], -multiplicityB)
+              results.add([key, [newValueA, valueB]], multiplicityB)
+            }
+            if (!this.#indexA.replaceSingleValue(key, valueA, newValueA)) {
+              this.#indexA.addValue(key, [valueA, -1])
+              this.#indexA.addValue(key, [newValueA, 1])
+            }
+            index++
+            continue
+          }
+        }
+
         for (const [valueB, multiplicityB] of this.#indexB.getIterator(key)) {
           results.add(
             [key, [valueA, valueB]],
@@ -159,8 +181,30 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
     }
 
     for (const message of messagesB) {
-      for (const [[key, valueB], multiplicityB] of message.getInner()) {
+      const changes = message.getInner()
+      for (let index = 0; index < changes.length; index++) {
+        const [[key, valueB], multiplicityB] = changes[index]!
         if (multiplicityB === 0) continue
+
+        const next = changes[index + 1]
+        if (multiplicityB === -1 && next?.[1] === 1 && next[0][0] === key) {
+          const newValueB = next[0][1]
+          const singleA = this.#indexA.getSingleValue(key)
+          if (singleA !== null) {
+            if (singleA !== undefined) {
+              const [valueA, multiplicityA] = singleA
+              results.add([key, [valueA, valueB]], -multiplicityA)
+              results.add([key, [valueA, newValueB]], multiplicityA)
+            }
+            if (!this.#indexB.replaceSingleValue(key, valueB, newValueB)) {
+              this.#indexB.addValue(key, [valueB, -1])
+              this.#indexB.addValue(key, [newValueB, 1])
+            }
+            index++
+            continue
+          }
+        }
+
         for (const [valueA, multiplicityA] of this.#indexA.getIterator(key)) {
           results.add(
             [key, [valueA, valueB]],
