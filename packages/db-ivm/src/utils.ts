@@ -199,13 +199,19 @@ export function compareKeys(a: string | number, b: string | number): number {
  * This is used for creating string keys in groupBy operations.
  */
 export function serializeValue(value: unknown): string {
-  return JSON.stringify(value, (_, val) => {
-    if (typeof val === 'bigint') {
-      return val.toString()
-    }
-    if (val instanceof Date) {
-      return val.toISOString()
-    }
-    return val
-  })
+  try {
+    return JSON.stringify(value)
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+
+    return JSON.stringify(value, (_, val) => {
+      if (typeof val === `bigint`) {
+        return val.toString()
+      }
+      if (val instanceof Date) {
+        return val.toISOString()
+      }
+      return val
+    })
+  }
 }

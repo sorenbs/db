@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Temporal } from 'temporal-polyfill'
-import { DefaultMap } from '../src/utils.js'
+import { DefaultMap, serializeValue } from '../src/utils.js'
 import { hash } from '../src/hashing/index.js'
 
 describe(`DefaultMap`, () => {
@@ -27,6 +27,26 @@ describe(`DefaultMap`, () => {
 
     map.update(`key`, (value) => value * 2)
     expect(map.get(`key`)).toBe(2)
+  })
+})
+
+describe(`serializeValue`, () => {
+  it(`uses standard JSON serialization for ordinary values`, () => {
+    expect(serializeValue({ category: 42, active: true })).toBe(
+      `{"category":42,"active":true}`,
+    )
+  })
+
+  it(`preserves Date serialization`, () => {
+    expect(serializeValue({ date: new Date(`2026-07-21T00:00:00.000Z`) })).toBe(
+      `{"date":"2026-07-21T00:00:00.000Z"}`,
+    )
+  })
+
+  it(`falls back to string values for BigInt`, () => {
+    expect(serializeValue({ id: 42n, nested: [7n] })).toBe(
+      `{"id":"42","nested":["7"]}`,
+    )
   })
 })
 
