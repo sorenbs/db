@@ -427,8 +427,28 @@ export class Index<TKey, TValue, TPrefix = any> {
    * @param other - The index to append to the current index.
    */
   append(other: Index<TKey, TValue>): void {
-    for (const [key, value] of other.entries()) {
-      this.addValue(key, value)
+    // Traverse the other index directly instead of going through entries()
+    // and getIterator(). This follows the exact same Map insertion order while
+    // avoiding nested generator frames and a fresh [key, valueTuple] pair for
+    // every appended value.
+    for (const [key, mapOrSingleValue] of other.#inner) {
+      if (isSingleValue(mapOrSingleValue)) {
+        this.addValue(key, mapOrSingleValue)
+      } else if (mapOrSingleValue instanceof ValueMap) {
+        for (const valueTuple of mapOrSingleValue.values()) {
+          this.addValue(key, valueTuple)
+        }
+      } else {
+        for (const singleValueOrValueMap of mapOrSingleValue.values()) {
+          if (isSingleValue(singleValueOrValueMap)) {
+            this.addValue(key, singleValueOrValueMap)
+          } else {
+            for (const valueTuple of singleValueOrValueMap.values()) {
+              this.addValue(key, valueTuple)
+            }
+          }
+        }
+      }
     }
   }
 

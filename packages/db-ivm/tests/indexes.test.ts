@@ -64,6 +64,25 @@ describe(`Index`, () => {
 
       expect(index.get(`key1`)).toEqual([[10, 5]])
     })
+
+    test(`preserves direct, value-map, and prefix-map iteration order`, () => {
+      type Value = string | [string, { version: number }]
+      const target = new Index<string, Value, string>()
+      const other = new Index<string, Value, string>()
+      const a1: Value = [`a`, { version: 1 }]
+      const a2: Value = [`a`, { version: 2 }]
+      const b: Value = [`b`, { version: 1 }]
+
+      other.addValue(`single`, [`plain`, 1])
+      other.addValue(`prefixed`, [a1, 1])
+      other.addValue(`prefixed`, [b, 2])
+      other.addValue(`prefixed`, [a2, 3])
+
+      const expectedOrder = [...other.entries()]
+      target.append(other)
+
+      expect([...target.entries()]).toEqual(expectedOrder)
+    })
   })
 
   describe(`join`, () => {
