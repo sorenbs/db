@@ -341,4 +341,52 @@ function testJoin() {
     assertKeyedResults(`join step-by-step`, stepResult, expectedResults, 6)
     assertKeyedResults(`join batch processing`, batchResult, expectedResults, 6)
   })
+
+  test(`streams simultaneous replacements in stable input order`, () => {
+    type Row = { version: number }
+    const graph = new D2()
+    const inputA = graph.newInput<[number, Row]>()
+    const inputB = graph.newInput<[number, Row]>()
+    const messages: Array<Array<[[number, [Row, Row]], number]>> = []
+
+    inputA.pipe(
+      join(inputB),
+      output((message) => {
+        messages.push(message.getInner())
+      }),
+    )
+    graph.finalize()
+
+    const oldA = { version: 1 }
+    const newA = { version: 2 }
+    const oldB = { version: 10 }
+    const newB = { version: 11 }
+    inputA.sendData(new MultiSet([[[1, oldA], 1]]))
+    inputB.sendData(new MultiSet([[[1, oldB], 1]]))
+    graph.run()
+    messages.length = 0
+
+    inputA.sendData(
+      new MultiSet([
+        [[1, oldA], -1],
+        [[1, newA], 1],
+      ]),
+    )
+    inputB.sendData(
+      new MultiSet([
+        [[1, oldB], -1],
+        [[1, newB], 1],
+      ]),
+    )
+    graph.run()
+
+    expect(messages).toEqual([
+      [
+        [[1, [oldA, oldB]], -1],
+        [[1, [newA, oldB]], 1],
+        [[1, [newA, oldB]], -1],
+        [[1, [newA, newB]], 1],
+      ],
+    ])
+  })
 }
