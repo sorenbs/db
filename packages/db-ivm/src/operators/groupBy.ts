@@ -196,6 +196,34 @@ class JoinMapNumericPairGroupByOperator<
             index++
             continue
           }
+
+          const singleA = this.#indexA.getSingleValue(key)
+          if (
+            singleA !== null &&
+            singleA !== undefined &&
+            singleA[0] === valueA &&
+            singleA[1] === 1
+          ) {
+            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
+              key,
+            )) {
+              joinedKeys.push(key)
+              joinedValuesA.push(valueA)
+              joinedValuesB.push(valueB)
+              multiplicities.push(-multiplicityB)
+            }
+            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
+              key,
+            )) {
+              joinedKeys.push(key)
+              joinedValuesA.push(newValueA)
+              joinedValuesB.push(valueB)
+              multiplicities.push(multiplicityB)
+            }
+            this.#indexA.replaceSingleValue(key, valueA, newValueA)
+            index++
+            continue
+          }
         }
 
         for (const [valueB, multiplicityB] of this.#indexB.getIterator(key)) {
@@ -230,6 +258,34 @@ class JoinMapNumericPairGroupByOperator<
               this.#indexB.addValue(key, [valueB, -1])
               this.#indexB.addValue(key, [newValueB, 1])
             }
+            index++
+            continue
+          }
+
+          const singleB = this.#indexB.getSingleValue(key)
+          if (
+            singleB !== null &&
+            singleB !== undefined &&
+            singleB[0] === valueB &&
+            singleB[1] === 1
+          ) {
+            for (const [valueA, multiplicityA] of this.#indexA.getValueIterable(
+              key,
+            )) {
+              joinedKeys.push(key)
+              joinedValuesA.push(valueA)
+              joinedValuesB.push(valueB)
+              multiplicities.push(-multiplicityA)
+            }
+            for (const [valueA, multiplicityA] of this.#indexA.getValueIterable(
+              key,
+            )) {
+              joinedKeys.push(key)
+              joinedValuesA.push(valueA)
+              joinedValuesB.push(newValueB)
+              multiplicities.push(multiplicityA)
+            }
+            this.#indexB.replaceSingleValue(key, valueB, newValueB)
             index++
             continue
           }
