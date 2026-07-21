@@ -67,8 +67,8 @@ export type JoinType = `inner` | `left` | `right` | `full` | `anti`
 export class JoinOperator<K, V1, V2> extends BinaryOperator<
   [K, V1] | [K, V2] | [K, [V1, V2]] | [K, [V1 | null, V2 | null]]
 > {
-  #indexA = new Index<K, V1>()
-  #indexB = new Index<K, V2>()
+  #indexA: Index<K, V1>
+  #indexB: Index<K, V2>
   #mode: JoinType
 
   constructor(
@@ -80,6 +80,9 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
   ) {
     super(id, inputA, inputB, output)
     this.#mode = mode
+    const indexOptions = { trackConsolidated: mode !== `inner` }
+    this.#indexA = new Index<K, V1>(indexOptions)
+    this.#indexB = new Index<K, V2>(indexOptions)
   }
 
   run(): void {
@@ -97,8 +100,13 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
     }
 
     // Build deltas from input messages
-    const deltaA = Index.fromMultiSets<K, V1>(messagesA)
-    const deltaB = Index.fromMultiSets<K, V2>(messagesB)
+    // Inner mode returned above, so these deltas always track presence.
+    const deltaA = Index.fromMultiSets<K, V1>(messagesA, {
+      trackConsolidated: true,
+    })
+    const deltaB = Index.fromMultiSets<K, V2>(messagesB, {
+      trackConsolidated: true,
+    })
 
     // Early-out if nothing changed
     if (deltaA.size === 0 && deltaB.size === 0) return
