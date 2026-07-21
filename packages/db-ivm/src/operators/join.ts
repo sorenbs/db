@@ -82,13 +82,22 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
   }
 
   run(): void {
+    const messagesA = this.inputAMessages() as Array<MultiSet<[K, V1]>>
+    const messagesB = this.inputBMessages() as Array<MultiSet<[K, V2]>>
+
+    // Inner joins can apply changes directly. Processing A first emits
+    // ΔA⋈B_old and updates A; processing B second then emits
+    // (A_old+ΔA)⋈ΔB. This is algebraically identical to the usual three-term
+    // expansion but avoids two temporary indexes and all hashing needed only
+    // to consolidate those per-tick indexes.
+    if (this.#mode === `inner`) {
+      this.runInner(messagesA, messagesB)
+      return
+    }
+
     // Build deltas from input messages
-    const deltaA = Index.fromMultiSets<K, V1>(
-      this.inputAMessages() as Array<MultiSet<[K, V1]>>,
-    )
-    const deltaB = Index.fromMultiSets<K, V2>(
-      this.inputBMessages() as Array<MultiSet<[K, V2]>>,
-    )
+    const deltaA = Index.fromMultiSets<K, V1>(messagesA)
+    const deltaB = Index.fromMultiSets<K, V2>(messagesB)
 
     // Early-out if nothing changed
     if (deltaA.size === 0 && deltaB.size === 0) return
@@ -122,6 +131,43 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
     this.#indexB.append(deltaB)
 
     // Send results
+    if (results.getInner().length > 0) {
+      this.output.sendData(results)
+    }
+  }
+
+  private runInner(
+    messagesA: Array<MultiSet<[K, V1]>>,
+    messagesB: Array<MultiSet<[K, V2]>>,
+  ): void {
+    const results = new MultiSet<[K, [V1, V2]]>()
+
+    for (const message of messagesA) {
+      for (const [[key, valueA], multiplicityA] of message.getInner()) {
+        if (multiplicityA === 0) continue
+        for (const [valueB, multiplicityB] of this.#indexB.getIterator(key)) {
+          results.add(
+            [key, [valueA, valueB]],
+            multiplicityA * multiplicityB,
+          )
+        }
+        this.#indexA.addValue(key, [valueA, multiplicityA])
+      }
+    }
+
+    for (const message of messagesB) {
+      for (const [[key, valueB], multiplicityB] of message.getInner()) {
+        if (multiplicityB === 0) continue
+        for (const [valueA, multiplicityA] of this.#indexA.getIterator(key)) {
+          results.add(
+            [key, [valueA, valueB]],
+            multiplicityA * multiplicityB,
+          )
+        }
+        this.#indexB.addValue(key, [valueB, multiplicityB])
+      }
+    }
+
     if (results.getInner().length > 0) {
       this.output.sendData(results)
     }
