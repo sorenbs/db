@@ -239,6 +239,39 @@ export class Index<TKey, TValue, TPrefix = any> {
   }
 
   /**
+   * Return the directly stored value tuple for a key without creating an
+   * iterator. `undefined` means absent; `null` means a multi-value bucket.
+   */
+  getSingleValue(key: TKey): SingleValue<TValue> | null | undefined {
+    const mapOrSingleValue = this.#inner.get(key)
+    if (mapOrSingleValue === undefined) return undefined
+    return isSingleValue(mapOrSingleValue) ? mapOrSingleValue : null
+  }
+
+  /**
+   * Replace the common unit-multiplicity single-value state in one operation.
+   * Reference equality is required so structural equality continues through
+   * addValue's hash-based path.
+   */
+  replaceSingleValue(
+    key: TKey,
+    expectedValue: TValue,
+    newValue: TValue,
+  ): boolean {
+    const current = this.#inner.get(key)
+    if (
+      !isSingleValue(current) ||
+      current[0] !== expectedValue ||
+      current[1] !== 1
+    ) {
+      return false
+    }
+
+    this.#inner.set(key, [newValue, 1])
+    return true
+  }
+
+  /**
    * This method returns an iterator over all values for a given key.
    * @param key - The key to get the values for.
    * @returns An iterator of value tuples [value, multiplicity].
