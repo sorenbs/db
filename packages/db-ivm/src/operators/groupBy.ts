@@ -30,6 +30,46 @@ type AggregateFunction<T, R, V = unknown> =
   | BasicAggregateFunction<T, R, V>
   | PipedAggregateFunction<T, R>
 
+type NumericAggregateRegistration = {
+  preMap: object
+  initial: object
+  add: object
+  isZero: object
+}
+
+const numericAggregateRegistrations = new WeakMap<
+  object,
+  NumericAggregateRegistration
+>()
+
+function registerNumericAggregate<T>(
+  aggregate: BasicAggregateFunction<T, number, number>,
+): BasicAggregateFunction<T, number, number> {
+  const incremental = aggregate.incremental!
+  numericAggregateRegistrations.set(aggregate, {
+    preMap: aggregate.preMap,
+    initial: incremental.initial,
+    add: incremental.add,
+    isZero: incremental.isZero,
+  })
+  return aggregate
+}
+
+function isRegisteredNumericAggregate<T>(
+  aggregate: BasicAggregateFunction<T, unknown, unknown>,
+): boolean {
+  const registration = numericAggregateRegistrations.get(aggregate)
+  const incremental = aggregate.incremental
+  return (
+    registration !== undefined &&
+    incremental !== undefined &&
+    aggregate.preMap === registration.preMap &&
+    incremental.initial === registration.initial &&
+    incremental.add === registration.add &&
+    incremental.isZero === registration.isZero
+  )
+}
+
 type ExtractAggregateReturnType<T, A> =
   A extends AggregateFunction<T, infer R, any> ? R : never
 
@@ -50,6 +90,7 @@ type IncrementalAggregateStep<T> = {
   add: (current: unknown, value: unknown, multiplicity: number) => unknown
   isZero: (value: unknown) => boolean
   postMap?: (value: unknown) => unknown
+  numeric: boolean
 }
 
 type IncrementalGroupState<K, R> = {
@@ -59,6 +100,117 @@ type IncrementalGroupState<K, R> = {
   aggregateValues: Array<unknown>
   output: R | undefined
   touched: boolean
+}
+
+type NumericPairGroupState<K, R> = {
+  keyString: string
+  key: K
+  totalMultiplicity: number
+  value0: number
+  value1: number
+  output: R | undefined
+  touched: boolean
+}
+
+/**
+ * A monomorphic fast path for the common two-numeric-aggregate case. Keeping
+ * the values directly on the state avoids the aggregate array, descriptor
+ * loop, and generic add calls in the hot delta loop.
+ */
+class NumericPairGroupByOperator<
+  T,
+  K extends GroupKey,
+  R extends GroupKey,
+> extends UnaryOperator<T, KeyValue<string, R>> {
+  #keyExtractor: (data: T) => K
+  #name0: string
+  #name1: string
+  #preMap0: (data: T) => unknown
+  #preMap1: (data: T) => unknown
+  #states = new Map<string, NumericPairGroupState<K, R>>()
+
+  constructor(
+    id: number,
+    input: DifferenceStreamReader<T>,
+    output: DifferenceStreamWriter<KeyValue<string, R>>,
+    keyExtractor: (data: T) => K,
+    aggregate0: IncrementalAggregateStep<T>,
+    aggregate1: IncrementalAggregateStep<T>,
+  ) {
+    super(id, input, output)
+    this.#keyExtractor = keyExtractor
+    this.#name0 = aggregate0.name
+    this.#name1 = aggregate1.name
+    this.#preMap0 = aggregate0.preMap
+    this.#preMap1 = aggregate1.preMap
+  }
+
+  run(): void {
+    const touchedStates: Array<NumericPairGroupState<K, R>> = []
+
+    for (const message of this.inputMessages()) {
+      for (const [data, multiplicity] of message.getInner()) {
+        const key = this.#keyExtractor(data)
+        const keyString = serializeValue(key)
+        let state = this.#states.get(keyString)
+
+        if (!state) {
+          state = {
+            keyString,
+            key,
+            totalMultiplicity: 0,
+            value0: 0,
+            value1: 0,
+            output: undefined,
+            touched: false,
+          }
+          this.#states.set(keyString, state)
+        }
+
+        state.totalMultiplicity += multiplicity
+        state.value0 += (this.#preMap0(data) as number) * multiplicity
+        state.value1 += (this.#preMap1(data) as number) * multiplicity
+        if (!state.touched) {
+          state.touched = true
+          touchedStates.push(state)
+        }
+      }
+    }
+
+    const result: Array<[[string, R], number]> = []
+    const name0 = this.#name0
+    const name1 = this.#name1
+    for (const state of touchedStates) {
+      state.touched = false
+
+      if (state.output) {
+        result.push([[state.keyString, state.output], -1])
+      }
+
+      if (state.totalMultiplicity > 0) {
+        const nextOutput: Record<string, unknown> = {}
+        Object.assign(nextOutput, state.key)
+        nextOutput[name0] = state.value0
+        nextOutput[name1] = state.value1
+        state.output = nextOutput as R
+        result.push([[state.keyString, state.output], 1])
+      } else {
+        state.output = undefined
+      }
+
+      if (
+        state.totalMultiplicity === 0 &&
+        state.value0 === 0 &&
+        state.value1 === 0
+      ) {
+        this.#states.delete(state.keyString)
+      }
+    }
+
+    if (result.length > 0) {
+      this.output.sendData(new MultiSet(result))
+    }
+  }
 }
 
 /**
@@ -216,6 +368,7 @@ export function groupBy<
           add: aggregate.incremental!.add,
           isZero: aggregate.incremental!.isZero,
           postMap: aggregate.postMap,
+          numeric: isRegisteredNumericAggregate(aggregate),
         }))
       : []
 
@@ -235,13 +388,28 @@ export function groupBy<
         stream.graph,
         new DifferenceStreamWriter<KeyValue<string, ResultType>>(),
       )
-      const operator = new IncrementalGroupByOperator<T, K, ResultType>(
-        stream.graph.getNextOperatorId(),
-        stream.connectReader(),
-        output.writer,
-        keyExtractor,
-        incrementalAggregates,
-      )
+      const canUseNumericPairPath =
+        incrementalAggregates.length === 2 &&
+        incrementalAggregates[0]!.numeric &&
+        incrementalAggregates[1]!.numeric &&
+        incrementalAggregates[0]!.postMap === undefined &&
+        incrementalAggregates[1]!.postMap === undefined
+      const operator = canUseNumericPairPath
+        ? new NumericPairGroupByOperator<T, K, ResultType>(
+            stream.graph.getNextOperatorId(),
+            stream.connectReader(),
+            output.writer,
+            keyExtractor,
+            incrementalAggregates[0]!,
+            incrementalAggregates[1]!,
+          )
+        : new IncrementalGroupByOperator<T, K, ResultType>(
+            stream.graph.getNextOperatorId(),
+            stream.connectReader(),
+            output.writer,
+            keyExtractor,
+            incrementalAggregates,
+          )
       stream.graph.addOperator(operator)
       return output
     }
@@ -336,7 +504,7 @@ export function groupBy<
 export function sum<T>(
   valueExtractor: (value: T) => number = (v) => v as unknown as number,
 ): AggregateFunction<T, number, number> {
-  return {
+  return registerNumericAggregate({
     preMap: (data: T) => valueExtractor(data),
     reduce: (values: Array<[number, number]>) => {
       let total = 0
@@ -350,7 +518,7 @@ export function sum<T>(
       add: (current, value, multiplicity) => current + value * multiplicity,
       isZero: (value) => value === 0,
     },
-  }
+  })
 }
 
 /**
@@ -359,7 +527,7 @@ export function sum<T>(
 export function count<T>(
   valueExtractor: (value: T) => any = (v) => v,
 ): AggregateFunction<T, number, number> {
-  return {
+  return registerNumericAggregate({
     // Count only not-null values (the `== null` comparison gives true for both null and undefined)
     preMap: (data: T) => (valueExtractor(data) == null ? 0 : 1),
     reduce: (values: Array<[number, number]>) => {
@@ -374,7 +542,7 @@ export function count<T>(
       add: (current, value, multiplicity) => current + value * multiplicity,
       isZero: (value) => value === 0,
     },
-  }
+  })
 }
 
 /**

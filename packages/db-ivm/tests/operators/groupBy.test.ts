@@ -1307,5 +1307,95 @@ describe(`Operators`, () => {
       ]
       expect(result).toEqual(expectedPartialRemovalResult)
     })
+
+    test(`keeps numeric fast-path metadata private`, () => {
+      const aggregate = sum<number>() as any
+
+      expect(Object.keys(aggregate.incremental)).toEqual([
+        `initial`,
+        `add`,
+        `isZero`,
+      ])
+    })
+
+    test(`does not specialize a custom aggregate that spoofs numeric metadata`, () => {
+      type Row = { category: string; amount: number }
+      const graph = new D2()
+      const input = graph.newInput<Row>()
+      let latestMessage: MultiSet<any> | undefined
+      const squared = {
+        preMap: (data: Row) => data.amount,
+        reduce: (values: Array<[number, number]>) =>
+          values.reduce(
+            (total, [value, multiplicity]) =>
+              total + value * value * multiplicity,
+            100,
+          ),
+        incremental: {
+          initial: () => 100,
+          add: (current: number, value: number, multiplicity: number) =>
+            current + value * value * multiplicity,
+          isZero: (value: number) => value === 100,
+          numeric: true,
+        },
+      }
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          squared,
+          count: count(),
+        }),
+        output((message) => {
+          latestMessage = message
+        }),
+      )
+      graph.finalize()
+
+      input.sendData(new MultiSet([[{ category: `A`, amount: 3 }, 1]]))
+      graph.run()
+
+      expect(latestMessage?.getInner()).toEqual([
+        [
+          [
+            `{"category":"A"}`,
+            { category: `A`, squared: 109, count: 1 },
+          ],
+          1,
+        ],
+      ])
+    })
+
+    test(`falls back when a registered aggregate is mutated`, () => {
+      type Row = { category: string; amount: number }
+      const graph = new D2()
+      const input = graph.newInput<Row>()
+      let latestMessage: MultiSet<any> | undefined
+      const squared = sum<Row>((data) => data.amount) as any
+      squared.incremental.add = (
+        current: number,
+        value: number,
+        multiplicity: number,
+      ) => current + value * value * multiplicity
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          squared,
+          count: count(),
+        }),
+        output((message) => {
+          latestMessage = message
+        }),
+      )
+      graph.finalize()
+
+      input.sendData(new MultiSet([[{ category: `A`, amount: 3 }, 1]]))
+      graph.run()
+
+      expect(latestMessage?.getInner()[0]?.[0][1]).toEqual({
+        category: `A`,
+        squared: 9,
+        count: 1,
+      })
+    })
   })
 })
