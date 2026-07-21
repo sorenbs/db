@@ -53,10 +53,12 @@ type IncrementalAggregateStep<T> = {
 }
 
 type IncrementalGroupState<K, R> = {
+  keyString: string
   key: K
   totalMultiplicity: number
-  aggregateValues: Record<string, unknown>
-  output?: R
+  aggregateValues: Array<unknown>
+  output: R | undefined
+  touched: boolean
 }
 
 /**
@@ -85,7 +87,8 @@ class IncrementalGroupByOperator<
   }
 
   run(): void {
-    const touchedKeys = new Set<string>()
+    const aggregates = this.#aggregates
+    const touchedStates: Array<IncrementalGroupState<K, R>> = []
 
     for (const message of this.inputMessages()) {
       for (const [data, multiplicity] of message.getInner()) {
@@ -94,54 +97,66 @@ class IncrementalGroupByOperator<
         let state = this.#states.get(keyString)
 
         if (!state) {
-          const aggregateValues: Record<string, unknown> = {}
-          for (const aggregate of this.#aggregates) {
-            aggregateValues[aggregate.name] = aggregate.initial()
+          const aggregateValues = new Array<unknown>(aggregates.length)
+          for (let index = 0; index < aggregates.length; index++) {
+            aggregateValues[index] = aggregates[index]!.initial()
           }
           state = {
+            keyString,
             key,
             totalMultiplicity: 0,
             aggregateValues,
+            output: undefined,
+            touched: false,
           }
           this.#states.set(keyString, state)
         }
 
         state.totalMultiplicity += multiplicity
-        for (const aggregate of this.#aggregates) {
+        const aggregateValues = state.aggregateValues
+        for (let index = 0; index < aggregates.length; index++) {
+          const aggregate = aggregates[index]!
           const value = aggregate.preMap(data)
-          state.aggregateValues[aggregate.name] = aggregate.add(
-            state.aggregateValues[aggregate.name],
+          aggregateValues[index] = aggregate.add(
+            aggregateValues[index],
             value,
             multiplicity,
           )
         }
-        touchedKeys.add(keyString)
+        if (!state.touched) {
+          state.touched = true
+          touchedStates.push(state)
+        }
       }
     }
 
     const result: Array<[[string, R], number]> = []
-    for (const keyString of touchedKeys) {
-      const state = this.#states.get(keyString)!
+    for (const state of touchedStates) {
+      state.touched = false
 
       if (state.output) {
-        result.push([[keyString, state.output], -1])
+        result.push([[state.keyString, state.output], -1])
       }
 
       if (state.totalMultiplicity > 0) {
         const nextOutput = this.#createOutput(state)
         state.output = nextOutput
-        result.push([[keyString, nextOutput], 1])
+        result.push([[state.keyString, nextOutput], 1])
       } else {
         state.output = undefined
       }
 
-      if (
-        state.totalMultiplicity === 0 &&
-        this.#aggregates.every((aggregate) =>
-          aggregate.isZero(state.aggregateValues[aggregate.name]),
-        )
-      ) {
-        this.#states.delete(keyString)
+      if (state.totalMultiplicity === 0) {
+        let allAggregatesAreZero = true
+        for (let index = 0; index < aggregates.length; index++) {
+          if (!aggregates[index]!.isZero(state.aggregateValues[index])) {
+            allAggregatesAreZero = false
+            break
+          }
+        }
+        if (allAggregatesAreZero) {
+          this.#states.delete(state.keyString)
+        }
       }
     }
 
@@ -154,8 +169,10 @@ class IncrementalGroupByOperator<
     const result: Record<string, unknown> = {}
     Object.assign(result, state.key)
 
-    for (const aggregate of this.#aggregates) {
-      const value = state.aggregateValues[aggregate.name]
+    const aggregates = this.#aggregates
+    for (let index = 0; index < aggregates.length; index++) {
+      const aggregate = aggregates[index]!
+      const value = state.aggregateValues[index]
       result[aggregate.name] = aggregate.postMap
         ? aggregate.postMap(value)
         : value

@@ -622,6 +622,81 @@ describe(`Operators`, () => {
       ])
     })
 
+    test(`deduplicates touched groups in first-touch and property order`, () => {
+      const graph = new D2()
+      const input = graph.newInput<{
+        category: string
+        amount: number
+      }>()
+      const messages: Array<MultiSet<any>> = []
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          total: sum((data) => data.amount),
+          count: count(),
+        }),
+        output((message) => {
+          messages.push(message)
+        }),
+      )
+
+      graph.finalize()
+
+      input.sendData(
+        new MultiSet([
+          [{ category: `A`, amount: 10 }, 1],
+          [{ category: `B`, amount: 20 }, 1],
+        ]),
+      )
+      graph.run()
+
+      input.sendData(
+        new MultiSet([
+          [{ category: `B`, amount: 5 }, 1],
+          [{ category: `A`, amount: 7 }, 1],
+          [{ category: `B`, amount: 5 }, -1],
+          [{ category: `A`, amount: 7 }, -1],
+        ]),
+      )
+      graph.run()
+
+      expect(messages).toHaveLength(2)
+      const replacements = messages[1]!.getInner()
+      expect(replacements).toEqual([
+        [
+          [
+            `{"category":"B"}`,
+            { category: `B`, total: 20, count: 1 },
+          ],
+          -1,
+        ],
+        [
+          [
+            `{"category":"B"}`,
+            { category: `B`, total: 20, count: 1 },
+          ],
+          1,
+        ],
+        [
+          [
+            `{"category":"A"}`,
+            { category: `A`, total: 10, count: 1 },
+          ],
+          -1,
+        ],
+        [
+          [
+            `{"category":"A"}`,
+            { category: `A`, total: 10, count: 1 },
+          ],
+          1,
+        ],
+      ])
+      for (const [[, row]] of replacements) {
+        expect(Object.keys(row)).toEqual([`category`, `total`, `count`])
+      }
+    })
+
     test(`with min and max aggregates`, () => {
       const graph = new D2()
       const input = graph.newInput<{
