@@ -1,14 +1,25 @@
 import { serializeValue } from '../utils.js'
+import { DifferenceStreamWriter, UnaryOperator } from '../graph.js'
+import { StreamBuilder } from '../d2.js'
+import { MultiSet } from '../multiset.js'
 import { map } from './map.js'
 import { reduce } from './reduce.js'
+import type { DifferenceStreamReader } from '../graph.js'
 import type { IStreamBuilder, KeyValue } from '../types.js'
 
 type GroupKey = Record<string, unknown>
+
+type IncrementalAggregate<V> = {
+  initial: () => V
+  add: (current: V, value: V, multiplicity: number) => V
+  isZero: (value: V) => boolean
+}
 
 type BasicAggregateFunction<T, R, V = unknown> = {
   preMap: (data: T) => V
   reduce: (values: Array<[V, number]>) => V
   postMap?: (result: V) => R
+  incremental?: IncrementalAggregate<V>
 }
 
 type PipedAggregateFunction<T, R> = {
@@ -32,6 +43,128 @@ function isPipedAggregateFunction<T, R>(
   return `pipe` in aggregate
 }
 
+type IncrementalAggregateStep<T> = {
+  name: string
+  preMap: (data: T) => unknown
+  initial: () => unknown
+  add: (current: unknown, value: unknown, multiplicity: number) => unknown
+  isZero: (value: unknown) => boolean
+  postMap?: (value: unknown) => unknown
+}
+
+type IncrementalGroupState<K, R> = {
+  key: K
+  totalMultiplicity: number
+  aggregateValues: Record<string, unknown>
+  output?: R
+}
+
+/**
+ * Maintains algebraic aggregates directly from signed input deltas. Unlike the
+ * generic reduce path, this does not retain or rescan every row in a group.
+ */
+class IncrementalGroupByOperator<
+  T,
+  K extends GroupKey,
+  R extends GroupKey,
+> extends UnaryOperator<T, KeyValue<string, R>> {
+  #keyExtractor: (data: T) => K
+  #aggregates: Array<IncrementalAggregateStep<T>>
+  #states = new Map<string, IncrementalGroupState<K, R>>()
+
+  constructor(
+    id: number,
+    input: DifferenceStreamReader<T>,
+    output: DifferenceStreamWriter<KeyValue<string, R>>,
+    keyExtractor: (data: T) => K,
+    aggregates: Array<IncrementalAggregateStep<T>>,
+  ) {
+    super(id, input, output)
+    this.#keyExtractor = keyExtractor
+    this.#aggregates = aggregates
+  }
+
+  run(): void {
+    const touchedKeys = new Set<string>()
+
+    for (const message of this.inputMessages()) {
+      for (const [data, multiplicity] of message.getInner()) {
+        const key = this.#keyExtractor(data)
+        const keyString = serializeValue(key)
+        let state = this.#states.get(keyString)
+
+        if (!state) {
+          const aggregateValues: Record<string, unknown> = {}
+          for (const aggregate of this.#aggregates) {
+            aggregateValues[aggregate.name] = aggregate.initial()
+          }
+          state = {
+            key,
+            totalMultiplicity: 0,
+            aggregateValues,
+          }
+          this.#states.set(keyString, state)
+        }
+
+        state.totalMultiplicity += multiplicity
+        for (const aggregate of this.#aggregates) {
+          const value = aggregate.preMap(data)
+          state.aggregateValues[aggregate.name] = aggregate.add(
+            state.aggregateValues[aggregate.name],
+            value,
+            multiplicity,
+          )
+        }
+        touchedKeys.add(keyString)
+      }
+    }
+
+    const result: Array<[[string, R], number]> = []
+    for (const keyString of touchedKeys) {
+      const state = this.#states.get(keyString)!
+
+      if (state.output) {
+        result.push([[keyString, state.output], -1])
+      }
+
+      if (state.totalMultiplicity > 0) {
+        const nextOutput = this.#createOutput(state)
+        state.output = nextOutput
+        result.push([[keyString, nextOutput], 1])
+      } else {
+        state.output = undefined
+      }
+
+      if (
+        state.totalMultiplicity === 0 &&
+        this.#aggregates.every((aggregate) =>
+          aggregate.isZero(state.aggregateValues[aggregate.name]),
+        )
+      ) {
+        this.#states.delete(keyString)
+      }
+    }
+
+    if (result.length > 0) {
+      this.output.sendData(new MultiSet(result))
+    }
+  }
+
+  #createOutput(state: IncrementalGroupState<K, R>): R {
+    const result: Record<string, unknown> = {}
+    Object.assign(result, state.key)
+
+    for (const aggregate of this.#aggregates) {
+      const value = state.aggregateValues[aggregate.name]
+      result[aggregate.name] = aggregate.postMap
+        ? aggregate.postMap(value)
+        : value
+    }
+
+    return result as R
+  }
+}
+
 /**
  * Groups data by key and applies multiple aggregate operations
  * @param keyExtractor Function to extract grouping key from data
@@ -50,6 +183,25 @@ export function groupBy<
     ),
   ) as Record<string, BasicAggregateFunction<T, any, any>>
 
+  const basicAggregateEntries = Object.entries(basicAggregates)
+  const canUseIncrementalPath =
+    basicAggregateEntries.length > 0 &&
+    basicAggregateEntries.every(
+      ([_, aggregate]) => aggregate.incremental !== undefined,
+    )
+
+  const incrementalAggregates: Array<IncrementalAggregateStep<T>> =
+    canUseIncrementalPath
+      ? basicAggregateEntries.map(([name, aggregate]) => ({
+          name,
+          preMap: aggregate.preMap,
+          initial: aggregate.incremental!.initial,
+          add: aggregate.incremental!.add,
+          isZero: aggregate.incremental!.isZero,
+          postMap: aggregate.postMap,
+        }))
+      : []
+
   // @ts-expect-error - TODO: we don't use this yet, but we will
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const pipedAggregates = Object.fromEntries(
@@ -61,6 +213,22 @@ export function groupBy<
   return (
     stream: IStreamBuilder<T>,
   ): IStreamBuilder<KeyValue<string, ResultType>> => {
+    if (canUseIncrementalPath) {
+      const output = new StreamBuilder<KeyValue<string, ResultType>>(
+        stream.graph,
+        new DifferenceStreamWriter<KeyValue<string, ResultType>>(),
+      )
+      const operator = new IncrementalGroupByOperator<T, K, ResultType>(
+        stream.graph.getNextOperatorId(),
+        stream.connectReader(),
+        output.writer,
+        keyExtractor,
+        incrementalAggregates,
+      )
+      stream.graph.addOperator(operator)
+      return output
+    }
+
     // Special key to store the original key object
     const KEY_SENTINEL = `__original_key__`
 
@@ -160,6 +328,11 @@ export function sum<T>(
       }
       return total
     },
+    incremental: {
+      initial: () => 0,
+      add: (current, value, multiplicity) => current + value * multiplicity,
+      isZero: (value) => value === 0,
+    },
   }
 }
 
@@ -178,6 +351,11 @@ export function count<T>(
         totalCount += nullMultiplier * multiplicity
       }
       return totalCount
+    },
+    incremental: {
+      initial: () => 0,
+      add: (current, value, multiplicity) => current + value * multiplicity,
+      isZero: (value) => value === 0,
     },
   }
 }
@@ -207,6 +385,14 @@ export function avg<T>(
     },
     postMap: (result: { sum: number; count: number }) => {
       return result.sum / result.count
+    },
+    incremental: {
+      initial: () => ({ sum: 0, count: 0 }),
+      add: (current, value, multiplicity) => ({
+        sum: current.sum + value.sum * multiplicity,
+        count: current.count + multiplicity,
+      }),
+      isZero: (value) => value.sum === 0 && value.count === 0,
     },
   }
 }

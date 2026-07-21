@@ -519,6 +519,109 @@ describe(`Operators`, () => {
       expect(latestMessage.getInner()).toEqual(expectedDeleteResult)
     })
 
+    test(`retains signed aggregate state while a group is absent`, () => {
+      const graph = new D2()
+      const input = graph.newInput<{
+        category: string
+        amount: number
+      }>()
+      const messages: Array<MultiSet<any>> = []
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          total: sum((data) => data.amount),
+          count: count(),
+        }),
+        output((message) => {
+          messages.push(message)
+        }),
+      )
+
+      graph.finalize()
+
+      input.sendData(
+        new MultiSet([
+          [{ category: `A`, amount: 10 }, 1],
+          [{ category: `A`, amount: 20 }, -1],
+        ]),
+      )
+      graph.run()
+
+      expect(messages).toHaveLength(0)
+
+      input.sendData(new MultiSet([[{ category: `A`, amount: 30 }, 1]]))
+      graph.run()
+
+      expect(messages).toHaveLength(1)
+      expect(messages[0]!.getInner()).toEqual([
+        [
+          [
+            `{"category":"A"}`,
+            {
+              category: `A`,
+              total: 20,
+              count: 1,
+            },
+          ],
+          1,
+        ],
+      ])
+    })
+
+    test(`emits replacement deltas when a touched aggregate is unchanged`, () => {
+      const graph = new D2()
+      const input = graph.newInput<{
+        category: string
+        amount: number
+      }>()
+      const messages: Array<MultiSet<any>> = []
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          total: sum((data) => data.amount),
+        }),
+        output((message) => {
+          messages.push(message)
+        }),
+      )
+
+      graph.finalize()
+
+      input.sendData(new MultiSet([[{ category: `A`, amount: 10 }, 1]]))
+      graph.run()
+      input.sendData(
+        new MultiSet([
+          [{ category: `A`, amount: 5 }, 1],
+          [{ category: `A`, amount: 5 }, -1],
+        ]),
+      )
+      graph.run()
+
+      expect(messages).toHaveLength(2)
+      expect(messages[1]!.getInner()).toEqual([
+        [
+          [
+            `{"category":"A"}`,
+            {
+              category: `A`,
+              total: 10,
+            },
+          ],
+          -1,
+        ],
+        [
+          [
+            `{"category":"A"}`,
+            {
+              category: `A`,
+              total: 10,
+            },
+          ],
+          1,
+        ],
+      ])
+    })
+
     test(`with min and max aggregates`, () => {
       const graph = new D2()
       const input = graph.newInput<{
