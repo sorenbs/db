@@ -11,7 +11,7 @@ import {
   mode,
   sum,
 } from '../../src/operators/groupBy.js'
-import { output } from '../../src/operators/index.js'
+import { innerJoin, map, output } from '../../src/operators/index.js'
 
 describe(`Operators`, () => {
   describe(`GroupBy operation`, () => {
@@ -663,34 +663,10 @@ describe(`Operators`, () => {
       expect(messages).toHaveLength(2)
       const replacements = messages[1]!.getInner()
       expect(replacements).toEqual([
-        [
-          [
-            `{"category":"B"}`,
-            { category: `B`, total: 20, count: 1 },
-          ],
-          -1,
-        ],
-        [
-          [
-            `{"category":"B"}`,
-            { category: `B`, total: 20, count: 1 },
-          ],
-          1,
-        ],
-        [
-          [
-            `{"category":"A"}`,
-            { category: `A`, total: 10, count: 1 },
-          ],
-          -1,
-        ],
-        [
-          [
-            `{"category":"A"}`,
-            { category: `A`, total: 10, count: 1 },
-          ],
-          1,
-        ],
+        [[`{"category":"B"}`, { category: `B`, total: 20, count: 1 }], -1],
+        [[`{"category":"B"}`, { category: `B`, total: 20, count: 1 }], 1],
+        [[`{"category":"A"}`, { category: `A`, total: 10, count: 1 }], -1],
+        [[`{"category":"A"}`, { category: `A`, total: 10, count: 1 }], 1],
       ])
       for (const [[, row]] of replacements) {
         expect(Object.keys(row)).toEqual([`category`, `total`, `count`])
@@ -1355,13 +1331,7 @@ describe(`Operators`, () => {
       graph.run()
 
       expect(latestMessage?.getInner()).toEqual([
-        [
-          [
-            `{"category":"A"}`,
-            { category: `A`, squared: 109, count: 1 },
-          ],
-          1,
-        ],
+        [[`{"category":"A"}`, { category: `A`, squared: 109, count: 1 }], 1],
       ])
     })
 
@@ -1396,6 +1366,202 @@ describe(`Operators`, () => {
         squared: 9,
         count: 1,
       })
+    })
+
+    test(`fuses inner join, map, and numeric pair groupBy`, () => {
+      type Line = { quantity: number }
+      type Product = { category: string; price: number }
+      type Row = { category: string; count: number; value: number }
+      const graph = new D2()
+      const lines = graph.newInput<[number, Line]>()
+      const products = graph.newInput<[number, Product]>()
+      const messages: Array<MultiSet<any>> = []
+
+      lines.pipe(
+        innerJoin(products),
+        map(
+          ([, [line, product]]): Row => ({
+            category: product.category,
+            count: 1,
+            value: line.quantity * product.price,
+          }),
+        ),
+        groupBy((row) => ({ category: row.category }), {
+          count: sum((row) => row.count),
+          value: sum((row) => row.value),
+        }),
+        output((message) => messages.push(message)),
+      )
+
+      graph.finalize()
+
+      lines.sendData(new MultiSet([[[1, { quantity: 2 }], 1]]))
+      products.sendData(new MultiSet([[[1, { category: `A`, price: 10 }], 1]]))
+      graph.run()
+
+      products.sendData(
+        new MultiSet([
+          [[1, { category: `A`, price: 10 }], -1],
+          [[1, { category: `B`, price: 12 }], 1],
+        ]),
+      )
+      graph.run()
+
+      lines.sendData(
+        new MultiSet([
+          [[1, { quantity: 2 }], -1],
+          [[1, { quantity: 3 }], 1],
+        ]),
+      )
+      graph.run()
+
+      expect(messages).toEqual([
+        new MultiSet([
+          [[`{"category":"A"}`, { category: `A`, count: 1, value: 20 }], 1],
+        ]),
+        new MultiSet([
+          [[`{"category":"A"}`, { category: `A`, count: 1, value: 20 }], -1],
+          [[`{"category":"B"}`, { category: `B`, count: 1, value: 24 }], 1],
+        ]),
+        new MultiSet([
+          [[`{"category":"B"}`, { category: `B`, count: 1, value: 24 }], -1],
+          [[`{"category":"B"}`, { category: `B`, count: 1, value: 36 }], 1],
+        ]),
+      ])
+    })
+
+    test(`fused join falls back for multi-value keys on the opposite side`, () => {
+      type Line = { quantity: number }
+      type Product = { category: string; price: number }
+      type Row = { category: string; count: number; value: number }
+      const graph = new D2()
+      const lines = graph.newInput<[number, Line]>()
+      const products = graph.newInput<[number, Product]>()
+      const messages: Array<MultiSet<any>> = []
+
+      lines.pipe(
+        innerJoin(products),
+        map(
+          ([, [line, product]]): Row => ({
+            category: product.category,
+            count: 1,
+            value: line.quantity * product.price,
+          }),
+        ),
+        groupBy((row) => ({ category: row.category }), {
+          count: sum((row) => row.count),
+          value: sum((row) => row.value),
+        }),
+        output((message) => messages.push(message)),
+      )
+      graph.finalize()
+
+      // Multiple left values make getSingleValue() return null while the
+      // opposite-side replacement is processed, forcing the iterator path.
+      lines.sendData(
+        new MultiSet([
+          [[1, { quantity: 2 }], 1],
+          [[1, { quantity: 3 }], 1],
+        ]),
+      )
+      products.sendData(new MultiSet([[[1, { category: `A`, price: 10 }], 1]]))
+      graph.run()
+
+      products.sendData(
+        new MultiSet([
+          [[1, { category: `A`, price: 10 }], -1],
+          [[1, { category: `B`, price: 12 }], 1],
+        ]),
+      )
+      graph.run()
+
+      expect(messages).toEqual([
+        new MultiSet([
+          [[`{"category":"A"}`, { category: `A`, count: 2, value: 50 }], 1],
+        ]),
+        new MultiSet([
+          [[`{"category":"A"}`, { category: `A`, count: 2, value: 50 }], -1],
+          [[`{"category":"B"}`, { category: `B`, count: 2, value: 60 }], 1],
+        ]),
+      ])
+    })
+
+    test(`fused join matches unfused output for simultaneous replacements`, () => {
+      type Line = { quantity: number }
+      type Product = { category: string; price: number }
+      type Row = { category: string; count: number; value: number }
+
+      const createGraph = (fused: boolean) => {
+        const graph = new D2()
+        const lines = graph.newInput<[number, Line]>()
+        const products = graph.newInput<[number, Product]>()
+        const messages: Array<MultiSet<any>> = []
+        const join = innerJoin(products)
+        const projection = map(
+          ([, [line, product]]): Row => ({
+            category: product.category,
+            count: 1,
+            value: line.quantity * product.price,
+          }),
+        )
+        const aggregation = groupBy(
+          (row: Row) => ({ category: row.category }),
+          {
+            count: sum((row: Row) => row.count),
+            value: sum((row: Row) => row.value),
+          },
+        )
+
+        if (fused) {
+          lines.pipe(
+            join,
+            projection,
+            aggregation,
+            output((message) => messages.push(message)),
+          )
+        } else {
+          // Splitting the pipe call is an exact unfused reference graph.
+          lines.pipe(join).pipe(
+            projection,
+            aggregation,
+            output((message) => messages.push(message)),
+          )
+        }
+        graph.finalize()
+        return { graph, lines, products, messages }
+      }
+
+      const fused = createGraph(true)
+      const reference = createGraph(false)
+      for (const fixture of [fused, reference]) {
+        fixture.lines.sendData(new MultiSet([[[1, { quantity: 2 }], 1]]))
+        fixture.products.sendData(
+          new MultiSet([[[1, { category: `A`, price: 10 }], 1]]),
+        )
+        fixture.graph.run()
+
+        fixture.lines.sendData(
+          new MultiSet([
+            [[1, { quantity: 2 }], -1],
+            [[1, { quantity: 3 }], 1],
+          ]),
+        )
+        fixture.products.sendData(
+          new MultiSet([
+            [[1, { category: `A`, price: 10 }], -1],
+            [[1, { category: `B`, price: 12 }], 1],
+          ]),
+        )
+        fixture.graph.run()
+      }
+
+      expect(fused.messages).toEqual(reference.messages)
+      expect(fused.messages.at(-1)).toEqual(
+        new MultiSet([
+          [[`{"category":"A"}`, { category: `A`, count: 1, value: 20 }], -1],
+          [[`{"category":"B"}`, { category: `B`, count: 1, value: 36 }], 1],
+        ]),
+      )
     })
   })
 })
