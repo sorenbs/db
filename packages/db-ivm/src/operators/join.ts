@@ -166,6 +166,28 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
             index++
             continue
           }
+
+          const singleA = this.#indexA.getSingleValue(key)
+          if (
+            singleA !== null &&
+            singleA !== undefined &&
+            singleA[0] === valueA &&
+            singleA[1] === 1
+          ) {
+            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
+              key,
+            )) {
+              resultEntries.push([[key, [valueA, valueB]], -multiplicityB])
+            }
+            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
+              key,
+            )) {
+              resultEntries.push([[key, [newValueA, valueB]], multiplicityB])
+            }
+            this.#indexA.replaceSingleValue(key, valueA, newValueA)
+            index++
+            continue
+          }
         }
 
         for (const [valueB, multiplicityB] of this.#indexB.getIterator(key)) {
@@ -198,6 +220,28 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
               this.#indexB.addValue(key, [valueB, -1])
               this.#indexB.addValue(key, [newValueB, 1])
             }
+            index++
+            continue
+          }
+
+          const singleB = this.#indexB.getSingleValue(key)
+          if (
+            singleB !== null &&
+            singleB !== undefined &&
+            singleB[0] === valueB &&
+            singleB[1] === 1
+          ) {
+            for (const [valueA, multiplicityA] of this.#indexA.getValueIterable(
+              key,
+            )) {
+              resultEntries.push([[key, [valueA, valueB]], -multiplicityA])
+            }
+            for (const [valueA, multiplicityA] of this.#indexA.getValueIterable(
+              key,
+            )) {
+              resultEntries.push([[key, [valueA, newValueB]], multiplicityA])
+            }
+            this.#indexB.replaceSingleValue(key, valueB, newValueB)
             index++
             continue
           }

@@ -302,6 +302,18 @@ export class Index<TKey, TValue, TPrefix = any> {
   }
 
   /**
+   * Return a fresh iterable while bypassing the generator wrapper for the
+   * common unprefixed multi-value bucket.
+   */
+  getValueIterable(key: TKey): Iterable<[TValue, number]> {
+    const mapOrSingleValue = this.#inner.get(key)
+    if (mapOrSingleValue instanceof ValueMap) {
+      return mapOrSingleValue.values()
+    }
+    return this.getIterator(key)
+  }
+
+  /**
    * This returns an iterator that iterates over all key-value pairs.
    * @returns An iterable of all key-value pairs (and their multiplicities) in the index.
    */
