@@ -144,6 +144,7 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
     messagesB: Array<MultiSet<[K, V2]>>,
   ): void {
     const results = new MultiSet<[K, [V1, V2]]>()
+    const resultEntries = results.getInner()
 
     for (const message of messagesA) {
       const changes = message.getInner()
@@ -158,8 +159,8 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
           if (singleB !== null) {
             if (singleB !== undefined) {
               const [valueB, multiplicityB] = singleB
-              results.add([key, [valueA, valueB]], -multiplicityB)
-              results.add([key, [newValueA, valueB]], multiplicityB)
+              resultEntries.push([[key, [valueA, valueB]], -multiplicityB])
+              resultEntries.push([[key, [newValueA, valueB]], multiplicityB])
             }
             if (!this.#indexA.replaceSingleValue(key, valueA, newValueA)) {
               this.#indexA.addValue(key, [valueA, -1])
@@ -171,10 +172,10 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
         }
 
         for (const [valueB, multiplicityB] of this.#indexB.getIterator(key)) {
-          results.add(
+          resultEntries.push([
             [key, [valueA, valueB]],
             multiplicityA * multiplicityB,
-          )
+          ])
         }
         this.#indexA.addValue(key, [valueA, multiplicityA])
       }
@@ -193,8 +194,8 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
           if (singleA !== null) {
             if (singleA !== undefined) {
               const [valueA, multiplicityA] = singleA
-              results.add([key, [valueA, valueB]], -multiplicityA)
-              results.add([key, [valueA, newValueB]], multiplicityA)
+              resultEntries.push([[key, [valueA, valueB]], -multiplicityA])
+              resultEntries.push([[key, [valueA, newValueB]], multiplicityA])
             }
             if (!this.#indexB.replaceSingleValue(key, valueB, newValueB)) {
               this.#indexB.addValue(key, [valueB, -1])
@@ -206,10 +207,10 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
         }
 
         for (const [valueA, multiplicityA] of this.#indexA.getIterator(key)) {
-          results.add(
+          resultEntries.push([
             [key, [valueA, valueB]],
             multiplicityA * multiplicityB,
-          )
+          ])
         }
         this.#indexB.addValue(key, [valueB, multiplicityB])
       }
