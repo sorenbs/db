@@ -47,13 +47,18 @@ export class D2 implements ID2 {
     if (!this.#finalized) {
       throw new Error(`Graph not finalized`)
     }
-    for (const op of this.#operators) {
-      op.run()
+    const operators = this.#operators
+    for (let index = 0; index < operators.length; index++) {
+      operators[index]!.run()
     }
   }
 
   pendingWork(): boolean {
-    return this.#operators.some((op) => op.hasPendingWork())
+    const operators = this.#operators
+    for (let index = 0; index < operators.length; index++) {
+      if (operators[index]!.hasPendingWork()) return true
+    }
+    return false
   }
 
   run(): void {
