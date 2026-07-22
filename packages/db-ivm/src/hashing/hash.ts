@@ -210,5 +210,10 @@ function cachedReferenceHash(fn: object): number {
  * Strings sorted lexicographically.
  */
 function keySort(a: string, b: string): number {
-  return a.localeCompare(b)
+  // Code-unit order: hashing only needs a deterministic total order within
+  // the process, and unlike localeCompare it never treats distinct strings
+  // as equal (collation equivalence) and costs no ICU machinery.
+  if (a < b) return -1
+  if (a > b) return 1
+  return 0
 }
