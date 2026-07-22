@@ -8,12 +8,13 @@ import { StreamBuilder } from '../d2.js'
 import { MultiSet } from '../multiset.js'
 import { Index } from '../indexes.js'
 import { annotatePipelineOperator } from '../pipelineMetadata.js'
+import { NumericArrayGroupByOperator } from './numericArrayGroupBy.js'
 import { map } from './map.js'
 import { reduce } from './reduce.js'
 import type { DifferenceStreamReader } from '../graph.js'
 import type { IStreamBuilder, KeyValue } from '../types.js'
 
-type GroupKey = Record<string, unknown>
+export type GroupKey = Record<string, unknown>
 
 type IncrementalAggregate<V> = {
   initial: () => V
@@ -89,7 +90,7 @@ function isPipedAggregateFunction<T, R>(
   return `pipe` in aggregate
 }
 
-type IncrementalAggregateStep<T> = {
+export type IncrementalAggregateStep<T> = {
   name: string
   preMap: (data: T) => unknown
   initial: () => unknown
@@ -662,6 +663,12 @@ export function groupBy<
     incrementalAggregates[0]!.postMap === undefined &&
     incrementalAggregates[1]!.postMap === undefined
 
+  const canUseNumericArrayPath =
+    incrementalAggregates.length > 2 &&
+    incrementalAggregates.every(
+      (aggregate) => aggregate.numeric && aggregate.postMap === undefined,
+    )
+
   // @ts-expect-error - TODO: we don't use this yet, but we will
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const pipedAggregates = Object.fromEntries(
@@ -688,13 +695,21 @@ export function groupBy<
               incrementalAggregates[0]!,
               incrementalAggregates[1]!,
             )
-          : new IncrementalGroupByOperator<T, K, ResultType>(
-              stream.graph.getNextOperatorId(),
-              stream.connectReader(),
-              output.writer,
-              keyExtractor,
-              incrementalAggregates,
-            )
+          : canUseNumericArrayPath
+            ? new NumericArrayGroupByOperator<T, K, ResultType>(
+                stream.graph.getNextOperatorId(),
+                stream.connectReader(),
+                output.writer,
+                keyExtractor,
+                incrementalAggregates,
+              )
+            : new IncrementalGroupByOperator<T, K, ResultType>(
+                stream.graph.getNextOperatorId(),
+                stream.connectReader(),
+                output.writer,
+                keyExtractor,
+                incrementalAggregates,
+              )
         stream.graph.addOperator(operator)
         return output
       }
