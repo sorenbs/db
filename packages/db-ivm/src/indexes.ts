@@ -234,8 +234,42 @@ export class Index<TKey, TValue, TPrefix = any> {
    * @param key - The key to get the values for.
    * @returns An array of value tuples [value, multiplicity].
    */
+  /**
+   * All keys in the index, in insertion order.
+   */
+  keys(): Iterable<TKey> {
+    return this.#inner.keys()
+  }
+
   get(key: TKey): Array<[TValue, number]> {
     return [...this.getIterator(key)]
+  }
+
+  /**
+   * Invoke `callback` for every [value, multiplicity] tuple under `key`
+   * without allocating iterator or generator frames. Traversal order is
+   * identical to getIterator. The tuples passed to the callback are the
+   * live stored entries — callers must copy, never retain or mutate them.
+   */
+  forEachValue(
+    key: TKey,
+    callback: (valueTuple: [TValue, number]) => void,
+  ): void {
+    const mapOrSingleValue = this.#inner.get(key)
+    if (mapOrSingleValue === undefined) return
+    if (isSingleValue(mapOrSingleValue)) {
+      callback(mapOrSingleValue)
+    } else if (mapOrSingleValue instanceof ValueMap) {
+      mapOrSingleValue.forEach(callback)
+    } else {
+      mapOrSingleValue.forEach((singleValueOrValueMap) => {
+        if (isSingleValue(singleValueOrValueMap)) {
+          callback(singleValueOrValueMap)
+        } else {
+          singleValueOrValueMap.forEach(callback)
+        }
+      })
+    }
   }
 
   /**
@@ -443,29 +477,43 @@ export class Index<TKey, TValue, TPrefix = any> {
     const result: Array<[[TKey, [TValue, TValue2]], number]> = []
     // We want to iterate over the smaller of the two indexes to reduce the
     // number of operations we need to do.
+    // Walk buckets directly: materialize the opposite bucket once per key
+    // into a reused scratch array and emit with indexed loops — no generator
+    // frames and no per-key array materialization. Emission order matches
+    // the previous implementation exactly.
     if (this.size <= other.size) {
-      for (const [key, valueIt] of this.entriesIterators()) {
+      const scratch: Array<[TValue2, number]> = []
+      for (const key of this.#inner.keys()) {
         if (!other.has(key)) continue
-        const otherValues = other.get(key)
-        for (const [val1, mul1] of valueIt) {
-          for (const [val2, mul2] of otherValues) {
-            if (mul1 !== 0 && mul2 !== 0) {
-              result.push([[key, [val1, val2]], mul1 * mul2])
+        scratch.length = 0
+        other.forEachValue(key, (tuple) => scratch.push(tuple))
+        this.forEachValue(key, (tuple1) => {
+          const mul1 = tuple1[1]
+          if (mul1 === 0) return
+          for (let i = 0; i < scratch.length; i++) {
+            const tuple2 = scratch[i]!
+            if (tuple2[1] !== 0) {
+              result.push([[key, [tuple1[0], tuple2[0]]], mul1 * tuple2[1]])
             }
           }
-        }
+        })
       }
     } else {
-      for (const [key, otherValueIt] of other.entriesIterators()) {
+      const scratch: Array<[TValue, number]> = []
+      for (const key of other.keys()) {
         if (!this.has(key)) continue
-        const values = this.get(key)
-        for (const [val2, mul2] of otherValueIt) {
-          for (const [val1, mul1] of values) {
-            if (mul1 !== 0 && mul2 !== 0) {
-              result.push([[key, [val1, val2]], mul1 * mul2])
+        scratch.length = 0
+        this.forEachValue(key, (tuple) => scratch.push(tuple))
+        other.forEachValue(key, (tuple2) => {
+          const mul2 = tuple2[1]
+          if (mul2 === 0) return
+          for (let i = 0; i < scratch.length; i++) {
+            const tuple1 = scratch[i]!
+            if (tuple1[1] !== 0) {
+              result.push([[key, [tuple1[0], tuple2[0]]], tuple1[1] * mul2])
             }
           }
-        }
+        })
       }
     }
 
