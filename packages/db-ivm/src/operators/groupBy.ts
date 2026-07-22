@@ -142,6 +142,7 @@ class JoinMapNumericPairGroupByOperator<
   #preMap0: (data: T) => unknown
   #preMap1: (data: T) => unknown
   #states = new Map<string, NumericPairGroupState<K, R>>()
+  readonly #touchedScratch: Array<NumericPairGroupState<K, R>> = []
 
   constructor(
     id: number,
@@ -328,7 +329,10 @@ class JoinMapNumericPairGroupByOperator<
 
     // Phase 3: keep statement order identical to NumericPairGroupByOperator,
     // including callback, partial-update, exception, and re-entry behavior.
-    const touchedStates: Array<NumericPairGroupState<K, R>> = []
+    const touchedStates = this.#touchedScratch
+    // Self-heal if a prior run aborted mid-flush (exception in a user
+    // callback): stale entries must not leak into this run.
+    touchedStates.length = 0
 
     for (let index = 0; index < projectedValues.length; index++) {
       const data = projectedValues[index]!
@@ -392,6 +396,8 @@ class JoinMapNumericPairGroupByOperator<
       }
     }
 
+    touchedStates.length = 0
+
     if (result.length > 0) {
       this.output.sendData(new MultiSet(result))
     }
@@ -415,6 +421,7 @@ class NumericPairGroupByOperator<
   #preMap0: (data: T) => unknown
   #preMap1: (data: T) => unknown
   #states = new Map<string, NumericPairGroupState<K, R>>()
+  readonly #touchedScratch: Array<NumericPairGroupState<K, R>> = []
 
   constructor(
     id: number,
@@ -433,7 +440,10 @@ class NumericPairGroupByOperator<
   }
 
   run(): void {
-    const touchedStates: Array<NumericPairGroupState<K, R>> = []
+    const touchedStates = this.#touchedScratch
+    // Self-heal if a prior run aborted mid-flush (exception in a user
+    // callback): stale entries must not leak into this run.
+    touchedStates.length = 0
 
     for (const message of this.inputMessages()) {
       for (const [data, multiplicity] of message.getInner()) {
@@ -493,6 +503,8 @@ class NumericPairGroupByOperator<
         this.#states.delete(state.keyString)
       }
     }
+
+    touchedStates.length = 0
 
     if (result.length > 0) {
       this.output.sendData(new MultiSet(result))
@@ -599,6 +611,8 @@ class IncrementalGroupByOperator<
         }
       }
     }
+
+    touchedStates.length = 0
 
     if (result.length > 0) {
       this.output.sendData(new MultiSet(result))

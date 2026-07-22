@@ -35,6 +35,7 @@ export class NumericArrayGroupByOperator<
   #preMaps: Array<(data: T) => unknown>
 
   #states = new Map<string, NumericArrayGroupState<K, R>>()
+  readonly #touchedScratch: Array<NumericArrayGroupState<K, R>> = []
 
   constructor(
     id: number,
@@ -52,7 +53,10 @@ export class NumericArrayGroupByOperator<
   run(): void {
     const preMaps = this.#preMaps
     const width = preMaps.length
-    const touchedStates: Array<NumericArrayGroupState<K, R>> = []
+    const touchedStates = this.#touchedScratch
+    // Self-heal if a prior run aborted mid-flush (exception in a user
+    // callback): stale entries must not leak into this run.
+    touchedStates.length = 0
 
     for (const message of this.inputMessages()) {
       for (const [data, multiplicity] of message.getInner()) {
@@ -121,6 +125,8 @@ export class NumericArrayGroupByOperator<
         }
       }
     }
+
+    touchedStates.length = 0
 
     if (result.length > 0) {
       this.output.sendData(new MultiSet(result))
