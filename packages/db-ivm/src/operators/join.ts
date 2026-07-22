@@ -52,6 +52,7 @@ import { BinaryOperator, DifferenceStreamWriter } from '../graph.js'
 import { StreamBuilder } from '../d2.js'
 import { MultiSet } from '../multiset.js'
 import { Index } from '../indexes.js'
+import { annotatePipelineOperator } from '../pipelineMetadata.js'
 import type { DifferenceStreamReader } from '../graph.js'
 import type { IStreamBuilder, KeyValue, PipedOperator } from '../types.js'
 
@@ -66,8 +67,8 @@ export type JoinType = `inner` | `left` | `right` | `full` | `anti`
 export class JoinOperator<K, V1, V2> extends BinaryOperator<
   [K, V1] | [K, V2] | [K, [V1, V2]] | [K, [V1 | null, V2 | null]]
 > {
-  #indexA = new Index<K, V1>()
-  #indexB = new Index<K, V2>()
+  #indexA: Index<K, V1>
+  #indexB: Index<K, V2>
   #mode: JoinType
 
   constructor(
@@ -79,16 +80,33 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
   ) {
     super(id, inputA, inputB, output)
     this.#mode = mode
+    const indexOptions = { trackConsolidated: mode !== `inner` }
+    this.#indexA = new Index<K, V1>(indexOptions)
+    this.#indexB = new Index<K, V2>(indexOptions)
   }
 
   run(): void {
+    const messagesA = this.inputAMessages() as Array<MultiSet<[K, V1]>>
+    const messagesB = this.inputBMessages() as Array<MultiSet<[K, V2]>>
+
+    // Inner joins can apply changes directly. Processing A first emits
+    // ΔA⋈B_old and updates A; processing B second then emits
+    // (A_old+ΔA)⋈ΔB. This is algebraically identical to the usual three-term
+    // expansion but avoids two temporary indexes and all hashing needed only
+    // to consolidate those per-tick indexes.
+    if (this.#mode === `inner`) {
+      this.runInner(messagesA, messagesB)
+      return
+    }
+
     // Build deltas from input messages
-    const deltaA = Index.fromMultiSets<K, V1>(
-      this.inputAMessages() as Array<MultiSet<[K, V1]>>,
-    )
-    const deltaB = Index.fromMultiSets<K, V2>(
-      this.inputBMessages() as Array<MultiSet<[K, V2]>>,
-    )
+    // Inner mode returned above, so these deltas always track presence.
+    const deltaA = Index.fromMultiSets<K, V1>(messagesA, {
+      trackConsolidated: true,
+    })
+    const deltaB = Index.fromMultiSets<K, V2>(messagesB, {
+      trackConsolidated: true,
+    })
 
     // Early-out if nothing changed
     if (deltaA.size === 0 && deltaB.size === 0) return
@@ -122,6 +140,132 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
     this.#indexB.append(deltaB)
 
     // Send results
+    if (results.getInner().length > 0) {
+      this.output.sendData(results)
+    }
+  }
+
+  private runInner(
+    messagesA: Array<MultiSet<[K, V1]>>,
+    messagesB: Array<MultiSet<[K, V2]>>,
+  ): void {
+    const results = new MultiSet<[K, [V1, V2]]>()
+    const resultEntries = results.getInner()
+
+    for (const message of messagesA) {
+      const changes = message.getInner()
+      for (let index = 0; index < changes.length; index++) {
+        const [[key, valueA], multiplicityA] = changes[index]!
+        if (multiplicityA === 0) continue
+
+        const next = changes[index + 1]
+        if (multiplicityA === -1 && next?.[1] === 1 && next[0][0] === key) {
+          const newValueA = next[0][1]
+          const singleB = this.#indexB.getSingleValue(key)
+          if (singleB !== null) {
+            if (singleB !== undefined) {
+              const [valueB, multiplicityB] = singleB
+              resultEntries.push([[key, [valueA, valueB]], -multiplicityB])
+              resultEntries.push([[key, [newValueA, valueB]], multiplicityB])
+            }
+            if (!this.#indexA.replaceSingleValue(key, valueA, newValueA)) {
+              this.#indexA.addValue(key, [valueA, -1])
+              this.#indexA.addValue(key, [newValueA, 1])
+            }
+            index++
+            continue
+          }
+
+          const singleA = this.#indexA.getSingleValue(key)
+          if (
+            singleA !== null &&
+            singleA !== undefined &&
+            singleA[0] === valueA &&
+            singleA[1] === 1
+          ) {
+            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
+              key,
+            )) {
+              resultEntries.push([[key, [valueA, valueB]], -multiplicityB])
+            }
+            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
+              key,
+            )) {
+              resultEntries.push([[key, [newValueA, valueB]], multiplicityB])
+            }
+            this.#indexA.replaceSingleValue(key, valueA, newValueA)
+            index++
+            continue
+          }
+        }
+
+        for (const [valueB, multiplicityB] of this.#indexB.getIterator(key)) {
+          resultEntries.push([
+            [key, [valueA, valueB]],
+            multiplicityA * multiplicityB,
+          ])
+        }
+        this.#indexA.addValue(key, [valueA, multiplicityA])
+      }
+    }
+
+    for (const message of messagesB) {
+      const changes = message.getInner()
+      for (let index = 0; index < changes.length; index++) {
+        const [[key, valueB], multiplicityB] = changes[index]!
+        if (multiplicityB === 0) continue
+
+        const next = changes[index + 1]
+        if (multiplicityB === -1 && next?.[1] === 1 && next[0][0] === key) {
+          const newValueB = next[0][1]
+          const singleA = this.#indexA.getSingleValue(key)
+          if (singleA !== null) {
+            if (singleA !== undefined) {
+              const [valueA, multiplicityA] = singleA
+              resultEntries.push([[key, [valueA, valueB]], -multiplicityA])
+              resultEntries.push([[key, [valueA, newValueB]], multiplicityA])
+            }
+            if (!this.#indexB.replaceSingleValue(key, valueB, newValueB)) {
+              this.#indexB.addValue(key, [valueB, -1])
+              this.#indexB.addValue(key, [newValueB, 1])
+            }
+            index++
+            continue
+          }
+
+          const singleB = this.#indexB.getSingleValue(key)
+          if (
+            singleB !== null &&
+            singleB !== undefined &&
+            singleB[0] === valueB &&
+            singleB[1] === 1
+          ) {
+            for (const [valueA, multiplicityA] of this.#indexA.getValueIterable(
+              key,
+            )) {
+              resultEntries.push([[key, [valueA, valueB]], -multiplicityA])
+            }
+            for (const [valueA, multiplicityA] of this.#indexA.getValueIterable(
+              key,
+            )) {
+              resultEntries.push([[key, [valueA, newValueB]], multiplicityA])
+            }
+            this.#indexB.replaceSingleValue(key, valueB, newValueB)
+            index++
+            continue
+          }
+        }
+
+        for (const [valueA, multiplicityA] of this.#indexA.getIterator(key)) {
+          resultEntries.push([
+            [key, [valueA, valueB]],
+            multiplicityA * multiplicityB,
+          ])
+        }
+        this.#indexB.addValue(key, [valueB, multiplicityB])
+      }
+    }
+
     if (results.getInner().length > 0) {
       this.output.sendData(results)
     }
@@ -261,26 +405,29 @@ export function join<
   other: IStreamBuilder<KeyValue<K, V2>>,
   type: JoinType = `inner`,
 ): PipedOperator<T, KeyValue<K, [V1 | null, V2 | null]>> {
-  return (
-    stream: IStreamBuilder<T>,
-  ): IStreamBuilder<KeyValue<K, [V1 | null, V2 | null]>> => {
-    if (stream.graph !== other.graph) {
-      throw new Error(`Cannot join streams from different graphs`)
-    }
-    const output = new StreamBuilder<KeyValue<K, [V1 | null, V2 | null]>>(
-      stream.graph,
-      new DifferenceStreamWriter<KeyValue<K, [V1 | null, V2 | null]>>(),
-    )
-    const operator = new JoinOperator<K, V1, V2>(
-      stream.graph.getNextOperatorId(),
-      stream.connectReader() as DifferenceStreamReader<KeyValue<K, V1>>,
-      other.connectReader(),
-      output.writer,
-      type,
-    )
-    stream.graph.addOperator(operator)
-    return output
-  }
+  return annotatePipelineOperator(
+    (
+      stream: IStreamBuilder<T>,
+    ): IStreamBuilder<KeyValue<K, [V1 | null, V2 | null]>> => {
+      if (stream.graph !== other.graph) {
+        throw new Error(`Cannot join streams from different graphs`)
+      }
+      const output = new StreamBuilder<KeyValue<K, [V1 | null, V2 | null]>>(
+        stream.graph,
+        new DifferenceStreamWriter<KeyValue<K, [V1 | null, V2 | null]>>(),
+      )
+      const operator = new JoinOperator<K, V1, V2>(
+        stream.graph.getNextOperatorId(),
+        stream.connectReader() as DifferenceStreamReader<KeyValue<K, V1>>,
+        other.connectReader(),
+        output.writer,
+        type,
+      )
+      stream.graph.addOperator(operator)
+      return output
+    },
+    type === `inner` ? { kind: `innerJoin`, other } : undefined,
+  )
 }
 
 /**

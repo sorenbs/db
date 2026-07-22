@@ -1,5 +1,6 @@
 import { DifferenceStreamWriter, LinearUnaryOperator } from '../graph.js'
 import { StreamBuilder } from '../d2.js'
+import { annotatePipelineOperator } from '../pipelineMetadata.js'
 import type { IStreamBuilder, PipedOperator } from '../types.js'
 import type { DifferenceStreamReader } from '../graph.js'
 import type { MultiSet } from '../multiset.js'
@@ -30,18 +31,21 @@ export class MapOperator<T, U> extends LinearUnaryOperator<T, U> {
  * @param f - The function to apply to each element
  */
 export function map<T, O>(f: (data: T) => O): PipedOperator<T, O> {
-  return (stream: IStreamBuilder<T>): IStreamBuilder<O> => {
-    const output = new StreamBuilder<O>(
-      stream.graph,
-      new DifferenceStreamWriter<O>(),
-    )
-    const operator = new MapOperator<T, O>(
-      stream.graph.getNextOperatorId(),
-      stream.connectReader(),
-      output.writer,
-      f,
-    )
-    stream.graph.addOperator(operator)
-    return output
-  }
+  return annotatePipelineOperator(
+    (stream: IStreamBuilder<T>): IStreamBuilder<O> => {
+      const output = new StreamBuilder<O>(
+        stream.graph,
+        new DifferenceStreamWriter<O>(),
+      )
+      const operator = new MapOperator<T, O>(
+        stream.graph.getNextOperatorId(),
+        stream.connectReader(),
+        output.writer,
+        f,
+      )
+      stream.graph.addOperator(operator)
+      return output
+    },
+    { kind: `map`, project: f },
+  )
 }
