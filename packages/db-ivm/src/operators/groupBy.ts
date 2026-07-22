@@ -1,4 +1,4 @@
-import { serializeValue } from '../utils.js'
+import { GroupKeyCache } from '../utils.js'
 import {
   BinaryOperator,
   DifferenceStreamWriter,
@@ -135,6 +135,7 @@ class JoinMapNumericPairGroupByOperator<
   #indexB = new Index<KJoin, V2>({ trackConsolidated: false })
   #project: (value: [KJoin, [V1, V2]]) => T
   #keyExtractor: (data: T) => K
+  readonly #keyCache = new GroupKeyCache()
   #name0: string
   #name1: string
   #preMap0: (data: T) => unknown
@@ -328,7 +329,7 @@ class JoinMapNumericPairGroupByOperator<
       const data = projectedValues[index]!
       const multiplicity = multiplicities[index]!
       const key = this.#keyExtractor(data)
-      const keyString = serializeValue(key)
+      const keyString = this.#keyCache.serialize(key)
       let state = this.#states.get(keyString)
 
       if (!state) {
@@ -403,6 +404,7 @@ class NumericPairGroupByOperator<
   R extends GroupKey,
 > extends UnaryOperator<T, KeyValue<string, R>> {
   #keyExtractor: (data: T) => K
+  readonly #keyCache = new GroupKeyCache()
   #name0: string
   #name1: string
   #preMap0: (data: T) => unknown
@@ -431,7 +433,7 @@ class NumericPairGroupByOperator<
     for (const message of this.inputMessages()) {
       for (const [data, multiplicity] of message.getInner()) {
         const key = this.#keyExtractor(data)
-        const keyString = serializeValue(key)
+        const keyString = this.#keyCache.serialize(key)
         let state = this.#states.get(keyString)
 
         if (!state) {
@@ -503,6 +505,7 @@ class IncrementalGroupByOperator<
   R extends GroupKey,
 > extends UnaryOperator<T, KeyValue<string, R>> {
   #keyExtractor: (data: T) => K
+  readonly #keyCache = new GroupKeyCache()
   #aggregates: Array<IncrementalAggregateStep<T>>
   #states = new Map<string, IncrementalGroupState<K, R>>()
 
@@ -525,7 +528,7 @@ class IncrementalGroupByOperator<
     for (const message of this.inputMessages()) {
       for (const [data, multiplicity] of message.getInner()) {
         const key = this.#keyExtractor(data)
-        const keyString = serializeValue(key)
+        const keyString = this.#keyCache.serialize(key)
         let state = this.#states.get(keyString)
 
         if (!state) {
@@ -699,11 +702,13 @@ export function groupBy<
       // Special key to store the original key object
       const KEY_SENTINEL = `__original_key__`
 
+      const fallbackKeyCache = new GroupKeyCache()
+
       // First map to extract keys and pre-aggregate values
       const withKeysAndValues = stream.pipe(
         map((data) => {
           const key = keyExtractor(data)
-          const keyString = serializeValue(key)
+          const keyString = fallbackKeyCache.serialize(key)
 
           // Create values object with pre-aggregated values
           const values: Record<string, unknown> = {}

@@ -198,6 +198,74 @@ export function compareKeys(a: string | number, b: string | number): number {
  * Uses JSON.stringify with a replacer function to convert BigInt values to strings and Date values to ISO strings.
  * This is used for creating string keys in groupBy operations.
  */
+/**
+ * Memoizes group-key serialization for the overwhelmingly common case of a
+ * key extractor returning a fresh single-property object whose value is a
+ * primitive (e.g. `(row) => ({ region: row.region })`). Detection is done
+ * per call with an allocation-free `for..in` scan, so a key of any other
+ * shape — extra properties, non-primitive values, arrays, exotic
+ * prototypes with enumerable properties — falls back to `serializeValue`
+ * and produces exactly the same string it always did. The cache is bounded;
+ * once full, unseen values are serialized directly (still correct).
+ */
+export class GroupKeyCache {
+  #prop: string | undefined = undefined
+  #cache = new Map<unknown, string>()
+  static readonly #MAX_ENTRIES = 65536
+
+  serialize(key: unknown): string {
+    if (typeof key !== `object` || key === null || Array.isArray(key)) {
+      return serializeValue(key)
+    }
+    let prop: string | undefined
+    let count = 0
+     
+    for (const p in key) {
+      if (++count > 1) break
+      prop = p
+    }
+    if (count !== 1 || prop === undefined) return serializeValue(key)
+    if (
+      !Object.hasOwn(key, prop) ||
+      typeof (key as { toJSON?: unknown }).toJSON === `function`
+    ) {
+      return serializeValue(key)
+    }
+    const value = (key as Record<string, unknown>)[prop]
+    const valueType = typeof value
+    if (
+      valueType !== `string` &&
+      valueType !== `number` &&
+      valueType !== `boolean`
+    ) {
+      return serializeValue(key)
+    }
+    if (prop !== this.#prop) {
+      // Extractor produced a different single-property shape than before —
+      // rare; reset so cached strings can never be attributed to the wrong
+      // property name.
+      if (this.#prop !== undefined) this.#cache.clear()
+      this.#prop = prop
+    }
+    let serialized = this.#cache.get(value)
+    if (serialized === undefined) {
+      serialized = serializeValue(key)
+      // Cache only plain data properties: an accessor could observably
+      // diverge between reads, so its result must not be memoized.
+      const descriptor = Object.getOwnPropertyDescriptor(key, prop)
+      if (
+        descriptor !== undefined &&
+        descriptor.get === undefined &&
+        descriptor.set === undefined &&
+        this.#cache.size < GroupKeyCache.#MAX_ENTRIES
+      ) {
+        this.#cache.set(value, serialized)
+      }
+    }
+    return serialized
+  }
+}
+
 export function serializeValue(value: unknown): string {
   try {
     return JSON.stringify(value)
