@@ -519,6 +519,184 @@ describe(`Operators`, () => {
       expect(latestMessage.getInner()).toEqual(expectedDeleteResult)
     })
 
+    test(`retains signed aggregate state while a group is absent`, () => {
+      const graph = new D2()
+      const input = graph.newInput<{
+        category: string
+        amount: number
+      }>()
+      const messages: Array<MultiSet<any>> = []
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          total: sum((data) => data.amount),
+          count: count(),
+        }),
+        output((message) => {
+          messages.push(message)
+        }),
+      )
+
+      graph.finalize()
+
+      input.sendData(
+        new MultiSet([
+          [{ category: `A`, amount: 10 }, 1],
+          [{ category: `A`, amount: 20 }, -1],
+        ]),
+      )
+      graph.run()
+
+      expect(messages).toHaveLength(0)
+
+      input.sendData(new MultiSet([[{ category: `A`, amount: 30 }, 1]]))
+      graph.run()
+
+      expect(messages).toHaveLength(1)
+      expect(messages[0]!.getInner()).toEqual([
+        [
+          [
+            `{"category":"A"}`,
+            {
+              category: `A`,
+              total: 20,
+              count: 1,
+            },
+          ],
+          1,
+        ],
+      ])
+    })
+
+    test(`emits replacement deltas when a touched aggregate is unchanged`, () => {
+      const graph = new D2()
+      const input = graph.newInput<{
+        category: string
+        amount: number
+      }>()
+      const messages: Array<MultiSet<any>> = []
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          total: sum((data) => data.amount),
+        }),
+        output((message) => {
+          messages.push(message)
+        }),
+      )
+
+      graph.finalize()
+
+      input.sendData(new MultiSet([[{ category: `A`, amount: 10 }, 1]]))
+      graph.run()
+      input.sendData(
+        new MultiSet([
+          [{ category: `A`, amount: 5 }, 1],
+          [{ category: `A`, amount: 5 }, -1],
+        ]),
+      )
+      graph.run()
+
+      expect(messages).toHaveLength(2)
+      expect(messages[1]!.getInner()).toEqual([
+        [
+          [
+            `{"category":"A"}`,
+            {
+              category: `A`,
+              total: 10,
+            },
+          ],
+          -1,
+        ],
+        [
+          [
+            `{"category":"A"}`,
+            {
+              category: `A`,
+              total: 10,
+            },
+          ],
+          1,
+        ],
+      ])
+    })
+
+    test(`deduplicates touched groups in first-touch and property order`, () => {
+      const graph = new D2()
+      const input = graph.newInput<{
+        category: string
+        amount: number
+      }>()
+      const messages: Array<MultiSet<any>> = []
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          total: sum((data) => data.amount),
+          count: count(),
+        }),
+        output((message) => {
+          messages.push(message)
+        }),
+      )
+
+      graph.finalize()
+
+      input.sendData(
+        new MultiSet([
+          [{ category: `A`, amount: 10 }, 1],
+          [{ category: `B`, amount: 20 }, 1],
+        ]),
+      )
+      graph.run()
+
+      input.sendData(
+        new MultiSet([
+          [{ category: `B`, amount: 5 }, 1],
+          [{ category: `A`, amount: 7 }, 1],
+          [{ category: `B`, amount: 5 }, -1],
+          [{ category: `A`, amount: 7 }, -1],
+        ]),
+      )
+      graph.run()
+
+      expect(messages).toHaveLength(2)
+      const replacements = messages[1]!.getInner()
+      expect(replacements).toEqual([
+        [
+          [
+            `{"category":"B"}`,
+            { category: `B`, total: 20, count: 1 },
+          ],
+          -1,
+        ],
+        [
+          [
+            `{"category":"B"}`,
+            { category: `B`, total: 20, count: 1 },
+          ],
+          1,
+        ],
+        [
+          [
+            `{"category":"A"}`,
+            { category: `A`, total: 10, count: 1 },
+          ],
+          -1,
+        ],
+        [
+          [
+            `{"category":"A"}`,
+            { category: `A`, total: 10, count: 1 },
+          ],
+          1,
+        ],
+      ])
+      for (const [[, row]] of replacements) {
+        expect(Object.keys(row)).toEqual([`category`, `total`, `count`])
+      }
+    })
+
     test(`with min and max aggregates`, () => {
       const graph = new D2()
       const input = graph.newInput<{
@@ -1128,6 +1306,96 @@ describe(`Operators`, () => {
         ],
       ]
       expect(result).toEqual(expectedPartialRemovalResult)
+    })
+
+    test(`keeps numeric fast-path metadata private`, () => {
+      const aggregate = sum<number>() as any
+
+      expect(Object.keys(aggregate.incremental)).toEqual([
+        `initial`,
+        `add`,
+        `isZero`,
+      ])
+    })
+
+    test(`does not specialize a custom aggregate that spoofs numeric metadata`, () => {
+      type Row = { category: string; amount: number }
+      const graph = new D2()
+      const input = graph.newInput<Row>()
+      let latestMessage: MultiSet<any> | undefined
+      const squared = {
+        preMap: (data: Row) => data.amount,
+        reduce: (values: Array<[number, number]>) =>
+          values.reduce(
+            (total, [value, multiplicity]) =>
+              total + value * value * multiplicity,
+            100,
+          ),
+        incremental: {
+          initial: () => 100,
+          add: (current: number, value: number, multiplicity: number) =>
+            current + value * value * multiplicity,
+          isZero: (value: number) => value === 100,
+          numeric: true,
+        },
+      }
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          squared,
+          count: count(),
+        }),
+        output((message) => {
+          latestMessage = message
+        }),
+      )
+      graph.finalize()
+
+      input.sendData(new MultiSet([[{ category: `A`, amount: 3 }, 1]]))
+      graph.run()
+
+      expect(latestMessage?.getInner()).toEqual([
+        [
+          [
+            `{"category":"A"}`,
+            { category: `A`, squared: 109, count: 1 },
+          ],
+          1,
+        ],
+      ])
+    })
+
+    test(`falls back when a registered aggregate is mutated`, () => {
+      type Row = { category: string; amount: number }
+      const graph = new D2()
+      const input = graph.newInput<Row>()
+      let latestMessage: MultiSet<any> | undefined
+      const squared = sum<Row>((data) => data.amount) as any
+      squared.incremental.add = (
+        current: number,
+        value: number,
+        multiplicity: number,
+      ) => current + value * value * multiplicity
+
+      input.pipe(
+        groupBy((data) => ({ category: data.category }), {
+          squared,
+          count: count(),
+        }),
+        output((message) => {
+          latestMessage = message
+        }),
+      )
+      graph.finalize()
+
+      input.sendData(new MultiSet([[{ category: `A`, amount: 3 }, 1]]))
+      graph.run()
+
+      expect(latestMessage?.getInner()[0]?.[0][1]).toEqual({
+        category: `A`,
+        squared: 9,
+        count: 1,
+      })
     })
   })
 })
