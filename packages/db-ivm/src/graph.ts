@@ -70,7 +70,11 @@ export abstract class Operator<T> implements IOperator<T> {
   abstract run(): void
 
   hasPendingWork(): boolean {
-    return this.inputs.some((input) => !input.isEmpty())
+    const inputs = this.inputs
+    for (let index = 0; index < inputs.length; index++) {
+      if (!inputs[index]!.isEmpty()) return true
+    }
+    return false
   }
 }
 
