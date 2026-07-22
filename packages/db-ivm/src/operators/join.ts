@@ -178,15 +178,20 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
             singleA[0] === valueA &&
             singleA[1] === 1
           ) {
-            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
-              key,
-            )) {
-              resultEntries.push([[key, [valueA, valueB]], -multiplicityB])
+            // Materialize the opposite bucket once and replay it for the
+            // retract and re-add passes (block-local; entries are copied out
+            // into fresh result tuples, nothing is retained across runs).
+            const bucketB: Array<[V2, number]> = []
+            for (const entry of this.#indexB.getValueIterable(key)) {
+              bucketB.push(entry)
             }
-            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
-              key,
-            )) {
-              resultEntries.push([[key, [newValueA, valueB]], multiplicityB])
+            for (let bi = 0; bi < bucketB.length; bi++) {
+              const entry = bucketB[bi]!
+              resultEntries.push([[key, [valueA, entry[0]]], -entry[1]])
+            }
+            for (let bi = 0; bi < bucketB.length; bi++) {
+              const entry = bucketB[bi]!
+              resultEntries.push([[key, [newValueA, entry[0]]], entry[1]])
             }
             this.#indexA.replaceSingleValue(key, valueA, newValueA)
             index++
@@ -194,12 +199,12 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
           }
         }
 
-        for (const [valueB, multiplicityB] of this.#indexB.getIterator(key)) {
+        this.#indexB.forEachValue(key, (entryB) => {
           resultEntries.push([
-            [key, [valueA, valueB]],
-            multiplicityA * multiplicityB,
+            [key, [valueA, entryB[0]]],
+            multiplicityA * entryB[1],
           ])
-        }
+        })
         this.#indexA.addValue(key, [valueA, multiplicityA])
       }
     }
@@ -235,15 +240,18 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
             singleB[0] === valueB &&
             singleB[1] === 1
           ) {
-            for (const [valueA, multiplicityA] of this.#indexA.getValueIterable(
-              key,
-            )) {
-              resultEntries.push([[key, [valueA, valueB]], -multiplicityA])
+            // Symmetric to the A-side path: one materialization, two replays.
+            const bucketA: Array<[V1, number]> = []
+            for (const entry of this.#indexA.getValueIterable(key)) {
+              bucketA.push(entry)
             }
-            for (const [valueA, multiplicityA] of this.#indexA.getValueIterable(
-              key,
-            )) {
-              resultEntries.push([[key, [valueA, newValueB]], multiplicityA])
+            for (let ai = 0; ai < bucketA.length; ai++) {
+              const entry = bucketA[ai]!
+              resultEntries.push([[key, [entry[0], valueB]], -entry[1]])
+            }
+            for (let ai = 0; ai < bucketA.length; ai++) {
+              const entry = bucketA[ai]!
+              resultEntries.push([[key, [entry[0], newValueB]], entry[1]])
             }
             this.#indexB.replaceSingleValue(key, valueB, newValueB)
             index++
@@ -251,12 +259,12 @@ export class JoinOperator<K, V1, V2> extends BinaryOperator<
           }
         }
 
-        for (const [valueA, multiplicityA] of this.#indexA.getIterator(key)) {
+        this.#indexA.forEachValue(key, (entryA) => {
           resultEntries.push([
-            [key, [valueA, valueB]],
-            multiplicityA * multiplicityB,
+            [key, [entryA[0], valueB]],
+            entryA[1] * multiplicityB,
           ])
-        }
+        })
         this.#indexB.addValue(key, [valueB, multiplicityB])
       }
     }

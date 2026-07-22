@@ -206,21 +206,25 @@ class JoinMapNumericPairGroupByOperator<
             singleA[0] === valueA &&
             singleA[1] === 1
           ) {
-            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
-              key,
-            )) {
+            // Materialize the opposite bucket once and replay it for the
+            // retract and re-add passes (block-local scratch only).
+            const bucketB: Array<[V2, number]> = []
+            for (const entry of this.#indexB.getValueIterable(key)) {
+              bucketB.push(entry)
+            }
+            for (let bi = 0; bi < bucketB.length; bi++) {
+              const entry = bucketB[bi]!
               joinedKeys.push(key)
               joinedValuesA.push(valueA)
-              joinedValuesB.push(valueB)
-              multiplicities.push(-multiplicityB)
+              joinedValuesB.push(entry[0])
+              multiplicities.push(-entry[1])
             }
-            for (const [valueB, multiplicityB] of this.#indexB.getValueIterable(
-              key,
-            )) {
+            for (let bi = 0; bi < bucketB.length; bi++) {
+              const entry = bucketB[bi]!
               joinedKeys.push(key)
               joinedValuesA.push(newValueA)
-              joinedValuesB.push(valueB)
-              multiplicities.push(multiplicityB)
+              joinedValuesB.push(entry[0])
+              multiplicities.push(entry[1])
             }
             this.#indexA.replaceSingleValue(key, valueA, newValueA)
             index++
@@ -228,12 +232,12 @@ class JoinMapNumericPairGroupByOperator<
           }
         }
 
-        for (const [valueB, multiplicityB] of this.#indexB.getIterator(key)) {
+        this.#indexB.forEachValue(key, (entryB) => {
           joinedKeys.push(key)
           joinedValuesA.push(valueA)
-          joinedValuesB.push(valueB)
-          multiplicities.push(multiplicityA * multiplicityB)
-        }
+          joinedValuesB.push(entryB[0])
+          multiplicities.push(multiplicityA * entryB[1])
+        })
         this.#indexA.addValue(key, [valueA, multiplicityA])
       }
     }
@@ -293,12 +297,12 @@ class JoinMapNumericPairGroupByOperator<
           }
         }
 
-        for (const [valueA, multiplicityA] of this.#indexA.getIterator(key)) {
+        this.#indexA.forEachValue(key, (entryA) => {
           joinedKeys.push(key)
-          joinedValuesA.push(valueA)
+          joinedValuesA.push(entryA[0])
           joinedValuesB.push(valueB)
-          multiplicities.push(multiplicityA * multiplicityB)
-        }
+          multiplicities.push(entryA[1] * multiplicityB)
+        })
         this.#indexB.addValue(key, [valueB, multiplicityB])
       }
     }

@@ -307,6 +307,33 @@ export class Index<TKey, TValue, TPrefix = any> {
   }
 
   /**
+   * Invoke `callback` for every [value, multiplicity] tuple under `key`
+   * without allocating iterator/generator frames. Traversal order is
+   * identical to getIterator. The tuples passed to the callback are the
+   * live stored entries — callers must copy, never retain or mutate them.
+   */
+  forEachValue(
+    key: TKey,
+    callback: (valueTuple: SingleValue<TValue>) => void,
+  ): void {
+    const mapOrSingleValue = this.#inner.get(key)
+    if (mapOrSingleValue === undefined) return
+    if (isSingleValue(mapOrSingleValue)) {
+      callback(mapOrSingleValue)
+    } else if (mapOrSingleValue instanceof ValueMap) {
+      mapOrSingleValue.forEach(callback)
+    } else {
+      mapOrSingleValue.forEach((singleValueOrValueMap) => {
+        if (isSingleValue(singleValueOrValueMap)) {
+          callback(singleValueOrValueMap)
+        } else {
+          singleValueOrValueMap.forEach(callback)
+        }
+      })
+    }
+  }
+
+  /**
    * Return a fresh iterable while bypassing the generator wrapper for the
    * common unprefixed multi-value bucket.
    */
