@@ -17,9 +17,10 @@ export class DifferenceStreamReader<T> implements IDifferenceStreamReader<T> {
   }
 
   drain(): Array<MultiSet<T>> {
-    const out = [...this.#queue].reverse()
-    this.#queue.length = 0
-    return out
+    // Writers push in arrival order, so the queue is already FIFO; splice
+    // empties it in place while preserving the array identity the writer
+    // holds a reference to.
+    return this.#queue.splice(0)
   }
 
   isEmpty(): boolean {
@@ -39,7 +40,7 @@ export class DifferenceStreamWriter<T> implements IDifferenceStreamWriter<T> {
     }
 
     for (const q of this.#queues) {
-      q.unshift(collection)
+      q.push(collection)
     }
   }
 
