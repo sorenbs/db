@@ -9,21 +9,31 @@ import type {
 /**
  * A read handle to a dataflow edge that receives data from a writer.
  */
-export class DifferenceStreamReader<T> implements IDifferenceStreamReader<T> {
-  #queue: Array<MultiSet<T>>
+const EMPTY_QUEUE: Array<never> = []
 
-  constructor(queue: Array<MultiSet<T>>) {
-    this.#queue = queue
+/**
+ * Mutable box shared between a writer and one reader so the reader can hand
+ * the filled message array back to the caller and install a fresh one,
+ * avoiding any per-drain copying, reversing, or splicing.
+ */
+type QueueBox<T> = { items: Array<MultiSet<T>> }
+
+export class DifferenceStreamReader<T> implements IDifferenceStreamReader<T> {
+  #box: QueueBox<T>
+
+  constructor(box: QueueBox<T>) {
+    this.#box = box
   }
 
   drain(): Array<MultiSet<T>> {
-    const out = [...this.#queue].reverse()
-    this.#queue.length = 0
-    return out
+    const items = this.#box.items
+    if (items.length === 0) return EMPTY_QUEUE
+    this.#box.items = []
+    return items
   }
 
   isEmpty(): boolean {
-    return this.#queue.length === 0
+    return this.#box.items.length === 0
   }
 }
 
@@ -31,22 +41,22 @@ export class DifferenceStreamReader<T> implements IDifferenceStreamReader<T> {
  * A write handle to a dataflow edge that is allowed to publish data.
  */
 export class DifferenceStreamWriter<T> implements IDifferenceStreamWriter<T> {
-  #queues: Array<Array<MultiSet<T>>> = []
+  #boxes: Array<QueueBox<T>> = []
 
   sendData(collection: MultiSet<T> | MultiSetArray<T>): void {
     if (!(collection instanceof MultiSet)) {
       collection = new MultiSet(collection)
     }
 
-    for (const q of this.#queues) {
-      q.unshift(collection)
+    for (const box of this.#boxes) {
+      box.items.push(collection)
     }
   }
 
   newReader(): DifferenceStreamReader<T> {
-    const q: Array<MultiSet<T>> = []
-    this.#queues.push(q)
-    return new DifferenceStreamReader(q)
+    const box: QueueBox<T> = { items: [] }
+    this.#boxes.push(box)
+    return new DifferenceStreamReader(box)
   }
 }
 
