@@ -341,4 +341,121 @@ function testJoin() {
     assertKeyedResults(`join step-by-step`, stepResult, expectedResults, 6)
     assertKeyedResults(`join batch processing`, batchResult, expectedResults, 6)
   })
+
+  test(`streams simultaneous replacements in stable input order`, () => {
+    type Row = { version: number }
+    const graph = new D2()
+    const inputA = graph.newInput<[number, Row]>()
+    const inputB = graph.newInput<[number, Row]>()
+    const messages: Array<Array<[[number, [Row, Row]], number]>> = []
+
+    inputA.pipe(
+      join(inputB),
+      output((message) => {
+        messages.push(message.getInner())
+      }),
+    )
+    graph.finalize()
+
+    const oldA = { version: 1 }
+    const newA = { version: 2 }
+    const oldB = { version: 10 }
+    const newB = { version: 11 }
+    inputA.sendData(new MultiSet([[[1, oldA], 1]]))
+    inputB.sendData(new MultiSet([[[1, oldB], 1]]))
+    graph.run()
+    messages.length = 0
+
+    inputA.sendData(
+      new MultiSet([
+        [[1, oldA], -1],
+        [[1, newA], 1],
+      ]),
+    )
+    inputB.sendData(
+      new MultiSet([
+        [[1, oldB], -1],
+        [[1, newB], 1],
+      ]),
+    )
+    graph.run()
+
+    expect(messages).toEqual([
+      [
+        [[1, [oldA, oldB]], -1],
+        [[1, [newA, oldB]], 1],
+        [[1, [newA, oldB]], -1],
+        [[1, [newA, newB]], 1],
+      ],
+    ])
+  })
+
+  test(`streams replacements across multi-value buckets in stable order`, () => {
+    type Row = { id: string }
+    const graph = new D2()
+    const inputA = graph.newInput<[number, Row]>()
+    const inputB = graph.newInput<[number, Row]>()
+    const messages: Array<Array<[[number, [Row, Row]], number]>> = []
+
+    inputA.pipe(
+      join(inputB),
+      output((message) => {
+        messages.push(message.getInner())
+      }),
+    )
+    graph.finalize()
+
+    const leftOne = { id: `left-one` }
+    const leftTwo = { id: `left-two` }
+    const oldLeft = { id: `old-left` }
+    const newLeft = { id: `new-left` }
+    const oldRight = { id: `old-right` }
+    const newRight = { id: `new-right` }
+    const rightOne = { id: `right-one` }
+    const rightTwo = { id: `right-two` }
+
+    inputA.sendData(
+      new MultiSet([
+        [[1, leftOne], 2],
+        [[1, leftTwo], -3],
+        [[2, oldLeft], 1],
+      ]),
+    )
+    inputB.sendData(
+      new MultiSet([
+        [[1, oldRight], 1],
+        [[2, rightOne], 2],
+        [[2, rightTwo], -3],
+      ]),
+    )
+    graph.run()
+    messages.length = 0
+
+    inputA.sendData(
+      new MultiSet([
+        [[2, oldLeft], -1],
+        [[2, newLeft], 1],
+      ]),
+    )
+    inputB.sendData(
+      new MultiSet([
+        [[1, oldRight], -1],
+        [[1, newRight], 1],
+      ]),
+    )
+    graph.run()
+
+    expect(messages).toEqual([
+      [
+        [[2, [oldLeft, rightOne]], -2],
+        [[2, [oldLeft, rightTwo]], 3],
+        [[2, [newLeft, rightOne]], 2],
+        [[2, [newLeft, rightTwo]], -3],
+        [[1, [leftOne, oldRight]], -2],
+        [[1, [leftTwo, oldRight]], 3],
+        [[1, [leftOne, newRight]], 2],
+        [[1, [leftTwo, newRight]], -3],
+      ],
+    ])
+  })
 }
