@@ -1,4 +1,5 @@
 import { DifferenceStreamWriter } from './graph.js'
+import { getPipelineMetadata } from './pipelineMetadata.js'
 import type {
   BinaryOperator,
   DifferenceStreamReader,
@@ -47,13 +48,18 @@ export class D2 implements ID2 {
     if (!this.#finalized) {
       throw new Error(`Graph not finalized`)
     }
-    for (const op of this.#operators) {
-      op.run()
+    const operators = this.#operators
+    for (let index = 0; index < operators.length; index++) {
+      operators[index]!.run()
     }
   }
 
   pendingWork(): boolean {
-    return this.#operators.some((op) => op.hasPendingWork())
+    const operators = this.#operators
+    for (let index = 0; index < operators.length; index++) {
+      if (operators[index]!.hasPendingWork()) return true
+    }
+    return false
   }
 
   run(): void {
@@ -130,9 +136,35 @@ export class StreamBuilder<T> implements IStreamBuilder<T> {
   pipe<T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, O>(o1: PipedOperator<T, T2>, o2: PipedOperator<T2, T3>, o3: PipedOperator<T3, T4>, o4: PipedOperator<T4, T5>, o5: PipedOperator<T5, T6>, o6: PipedOperator<T6, T7>, o7: PipedOperator<T7, T8>, o8: PipedOperator<T8, T9>, o9: PipedOperator<T9, T10>, o10: PipedOperator<T10, T11>, o11: PipedOperator<T11, T12>, o12: PipedOperator<T12, T13>, o13: PipedOperator<T13, T14>, o14: PipedOperator<T14, T15>, o15: PipedOperator<T15, T16>, o16: PipedOperator<T16, T17>, o17: PipedOperator<T17, T18>, o18: PipedOperator<T18, T19>, o19: PipedOperator<T19, T20>, o20: PipedOperator<T20, O>): IStreamBuilder<O>
 
   pipe(...operators: Array<PipedOperator<any, any>>): IStreamBuilder<any> {
-    return operators.reduce((stream, operator) => {
-      return operator(stream)
-    }, this as IStreamBuilder<any>)
+    let stream: IStreamBuilder<any> = this
+
+    for (let index = 0; index < operators.length; index++) {
+      const operator = operators[index]!
+      const metadata = getPipelineMetadata(operator)
+      const next = operators[index + 1]
+      const nextMetadata = next ? getPipelineMetadata(next) : undefined
+      const afterNext = operators[index + 2]
+      const afterNextMetadata = afterNext
+        ? getPipelineMetadata(afterNext)
+        : undefined
+
+      if (
+        metadata?.kind === `innerJoin` &&
+        nextMetadata?.kind === `map` &&
+        afterNextMetadata?.kind === `numericPairGroupBy`
+      ) {
+        stream = afterNextMetadata.fuseInnerJoinMap(
+          stream,
+          metadata.other,
+          nextMetadata.project,
+        )
+        index += 2
+      } else {
+        stream = operator(stream)
+      }
+    }
+
+    return stream
   }
 }
 

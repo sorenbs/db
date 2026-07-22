@@ -43,7 +43,12 @@ export class MultiSet<T> {
    * Filter out records for which a function f(record) evaluates to False.
    */
   filter(f: (data: T) => boolean): MultiSet<T> {
-    return new MultiSet(this.#inner.filter(([data, _]) => f(data)))
+    const result: MultiSetArray<T> = []
+    for (let index = 0; index < this.#inner.length; index++) {
+      const entry = this.#inner[index]!
+      if (f(entry[0])) result.push(entry)
+    }
+    return new MultiSet(result)
   }
 
   /**

@@ -151,9 +151,11 @@ export class Index<TKey, TValue, TPrefix = any> {
    */
   #inner: IndexMap<TKey, TValue, TPrefix>
   #consolidatedMultiplicity: Map<TKey, number> = new Map() // sum of multiplicities per key
+  #trackConsolidated: boolean
 
-  constructor() {
+  constructor(options?: { trackConsolidated?: boolean }) {
     this.#inner = new Map()
+    this.#trackConsolidated = options?.trackConsolidated ?? true
   }
 
   /**
@@ -161,8 +163,11 @@ export class Index<TKey, TValue, TPrefix = any> {
    * @param messages - Array of MultiSet messages to build the index from.
    * @returns A new Index containing all the data from the messages.
    */
-  static fromMultiSets<K, V>(messages: Array<MultiSet<[K, V]>>): Index<K, V> {
-    const index = new Index<K, V>()
+  static fromMultiSets<K, V>(
+    messages: Array<MultiSet<[K, V]>>,
+    options?: { trackConsolidated?: boolean },
+  ): Index<K, V> {
+    const index = new Index<K, V>(options)
 
     for (const message of messages) {
       for (const [item, multiplicity] of message.getInner()) {
@@ -239,6 +244,39 @@ export class Index<TKey, TValue, TPrefix = any> {
   }
 
   /**
+   * Return the directly stored value tuple for a key without creating an
+   * iterator. `undefined` means absent; `null` means a multi-value bucket.
+   */
+  getSingleValue(key: TKey): SingleValue<TValue> | null | undefined {
+    const mapOrSingleValue = this.#inner.get(key)
+    if (mapOrSingleValue === undefined) return undefined
+    return isSingleValue(mapOrSingleValue) ? mapOrSingleValue : null
+  }
+
+  /**
+   * Replace the common unit-multiplicity single-value state in one operation.
+   * Reference equality is required so structural equality continues through
+   * addValue's hash-based path.
+   */
+  replaceSingleValue(
+    key: TKey,
+    expectedValue: TValue,
+    newValue: TValue,
+  ): boolean {
+    const current = this.#inner.get(key)
+    if (
+      !isSingleValue(current) ||
+      current[0] !== expectedValue ||
+      current[1] !== 1
+    ) {
+      return false
+    }
+
+    this.#inner.set(key, [newValue, 1])
+    return true
+  }
+
+  /**
    * This method returns an iterator over all values for a given key.
    * @param key - The key to get the values for.
    * @returns An iterator of value tuples [value, multiplicity].
@@ -266,6 +304,45 @@ export class Index<TKey, TValue, TPrefix = any> {
         }
       }
     }
+  }
+
+  /**
+   * Invoke `callback` for every [value, multiplicity] tuple under `key`
+   * without allocating iterator/generator frames. Traversal order is
+   * identical to getIterator. The tuples passed to the callback are the
+   * live stored entries — callers must copy, never retain or mutate them.
+   */
+  forEachValue(
+    key: TKey,
+    callback: (valueTuple: SingleValue<TValue>) => void,
+  ): void {
+    const mapOrSingleValue = this.#inner.get(key)
+    if (mapOrSingleValue === undefined) return
+    if (isSingleValue(mapOrSingleValue)) {
+      callback(mapOrSingleValue)
+    } else if (mapOrSingleValue instanceof ValueMap) {
+      mapOrSingleValue.forEach(callback)
+    } else {
+      mapOrSingleValue.forEach((singleValueOrValueMap) => {
+        if (isSingleValue(singleValueOrValueMap)) {
+          callback(singleValueOrValueMap)
+        } else {
+          singleValueOrValueMap.forEach(callback)
+        }
+      })
+    }
+  }
+
+  /**
+   * Return a fresh iterable while bypassing the generator wrapper for the
+   * common unprefixed multi-value bucket.
+   */
+  getValueIterable(key: TKey): Iterable<[TValue, number]> {
+    const mapOrSingleValue = this.#inner.get(key)
+    if (mapOrSingleValue instanceof ValueMap) {
+      return mapOrSingleValue.values()
+    }
+    return this.getIterator(key)
   }
 
   /**
@@ -302,13 +379,15 @@ export class Index<TKey, TValue, TPrefix = any> {
     // If the multiplicity is 0, do nothing
     if (multiplicity === 0) return
 
-    // Update consolidated multiplicity tracking
-    const newConsolidatedMultiplicity =
-      (this.#consolidatedMultiplicity.get(key) || 0) + multiplicity
-    if (newConsolidatedMultiplicity === 0) {
-      this.#consolidatedMultiplicity.delete(key)
-    } else {
-      this.#consolidatedMultiplicity.set(key, newConsolidatedMultiplicity)
+    // Only outer/anti joins need per-key presence tracking.
+    if (this.#trackConsolidated) {
+      const newConsolidatedMultiplicity =
+        (this.#consolidatedMultiplicity.get(key) || 0) + multiplicity
+      if (newConsolidatedMultiplicity === 0) {
+        this.#consolidatedMultiplicity.delete(key)
+      } else {
+        this.#consolidatedMultiplicity.set(key, newConsolidatedMultiplicity)
+      }
     }
 
     const mapOrSingleValue = this.#inner.get(key)
@@ -427,8 +506,28 @@ export class Index<TKey, TValue, TPrefix = any> {
    * @param other - The index to append to the current index.
    */
   append(other: Index<TKey, TValue>): void {
-    for (const [key, value] of other.entries()) {
-      this.addValue(key, value)
+    // Traverse the other index directly instead of going through entries()
+    // and getIterator(). This follows the exact same Map insertion order while
+    // avoiding nested generator frames and a fresh [key, valueTuple] pair for
+    // every appended value.
+    for (const [key, mapOrSingleValue] of other.#inner) {
+      if (isSingleValue(mapOrSingleValue)) {
+        this.addValue(key, mapOrSingleValue)
+      } else if (mapOrSingleValue instanceof ValueMap) {
+        for (const valueTuple of mapOrSingleValue.values()) {
+          this.addValue(key, valueTuple)
+        }
+      } else {
+        for (const singleValueOrValueMap of mapOrSingleValue.values()) {
+          if (isSingleValue(singleValueOrValueMap)) {
+            this.addValue(key, singleValueOrValueMap)
+          } else {
+            for (const valueTuple of singleValueOrValueMap.values()) {
+              this.addValue(key, valueTuple)
+            }
+          }
+        }
+      }
     }
   }
 

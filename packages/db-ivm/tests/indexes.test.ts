@@ -27,6 +27,21 @@ describe(`Index`, () => {
       expect(result).toEqual([])
     })
 
+    test(`replaces only reference-identical unit single values`, () => {
+      const values = new Index<string, { id: number }>()
+      const oldValue = { id: 1 }
+      const newValue = { id: 2 }
+      values.addValue(`key`, [oldValue, 1])
+
+      expect(values.replaceSingleValue(`key`, { id: 1 }, newValue)).toBe(false)
+      expect(values.get(`key`)).toEqual([[oldValue, 1]])
+      expect(values.replaceSingleValue(`key`, oldValue, newValue)).toBe(true)
+      expect(values.get(`key`)).toEqual([[newValue, 1]])
+
+      values.addValue(`key`, [{ id: 3 }, 1])
+      expect(values.replaceSingleValue(`key`, newValue, oldValue)).toBe(false)
+    })
+
     test(`should handle zero multiplicities`, () => {
       index.addValue(`key1`, [10, 1])
       index.addValue(`key1`, [10, -1])
@@ -63,6 +78,25 @@ describe(`Index`, () => {
       index.append(other)
 
       expect(index.get(`key1`)).toEqual([[10, 5]])
+    })
+
+    test(`preserves direct, value-map, and prefix-map iteration order`, () => {
+      type Value = string | [string, { version: number }]
+      const target = new Index<string, Value, string>()
+      const other = new Index<string, Value, string>()
+      const a1: Value = [`a`, { version: 1 }]
+      const a2: Value = [`a`, { version: 2 }]
+      const b: Value = [`b`, { version: 1 }]
+
+      other.addValue(`single`, [`plain`, 1])
+      other.addValue(`prefixed`, [a1, 1])
+      other.addValue(`prefixed`, [b, 2])
+      other.addValue(`prefixed`, [a2, 3])
+
+      const expectedOrder = [...other.entries()]
+      target.append(other)
+
+      expect([...target.entries()]).toEqual(expectedOrder)
     })
   })
 
